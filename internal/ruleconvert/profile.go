@@ -150,6 +150,17 @@ func (s *Service) Patch(ctx context.Context, document map[string]any, options Pr
 				}
 			}
 		}
+		if s.inspectSingBox {
+			if options.Target != "sing-box" {
+				return errors.New("offline rule inspection requires a sing-box profile")
+			}
+			// Native check validates the profile and detour declarations. The
+			// contents of a remote provider are checked when the runtime loads it.
+			p["url"] = "http://127.0.0.1:1/offline-rules.srs"
+			p["format"] = "binary"
+			delete(p, "initial_path")
+			continue
+		}
 		if !directDetour(document, options.Target, detour) {
 			source.ProxyURL, err = s.addBridge(document, options, detour)
 			if err != nil {

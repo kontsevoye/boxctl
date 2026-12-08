@@ -14,10 +14,7 @@ import (
 type remoteDiagnostics struct {
 	root    string
 	actions *Actions
-	gateway interface {
-		activeGenerationProvider
-		Diagnose(context.Context, engine.PreparedCore) (openwrt.CheckResult, error)
-	}
+	gateway *OpenWrtActivation
 }
 
 func (d *remoteDiagnostics) Doctor(ctx context.Context) web.DoctorDiagnostics {
@@ -38,20 +35,22 @@ func (d *remoteDiagnostics) Firewall(ctx context.Context) (web.FirewallDiagnosti
 	}
 	ctx, cancel := context.WithTimeout(ctx, oneShotOperationTimeout)
 	defer cancel()
-	active, err := d.gateway.ActivePrepared(ctx)
+	err := d.gateway.inspectGateway(ctx, func(active activeGatewayState, plan openwrt.GatewayPlan) error {
+		report.CoreReady = preparedCoreReady(ctx, engine.PreparedCore{Engine: active.Engine, Controller: active.Controller, Capture: active.Capture}) == nil
+		result, err := d.gateway.gateway.Check(ctx, plan)
+		if err != nil {
+			return err
+		}
+		report.Exists, report.Owned, report.PlanMatches = result.Exists, result.Owned, result.PlanMatches
+		report.PolicyMatches, report.FirewallMatches = result.PolicyMatches, result.FirewallMatches
+		report.OK = report.CoreReady && result.Exists && result.Owned && result.PlanMatches && result.PolicyMatches && result.FirewallMatches
+		return nil
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return report, &web.PublicError{Status: http.StatusConflict, Code: "gateway_inactive", Message: "No active gateway generation"}
 	}
 	if err != nil {
 		return report, web.ErrUnavailable
 	}
-	report.CoreReady = preparedCoreReady(ctx, active) == nil
-	result, err := d.gateway.Diagnose(ctx, active)
-	if err != nil {
-		return report, web.ErrUnavailable
-	}
-	report.Exists, report.Owned, report.PlanMatches = result.Exists, result.Owned, result.PlanMatches
-	report.PolicyMatches, report.FirewallMatches = result.PolicyMatches, result.FirewallMatches
-	report.OK = report.CoreReady && result.Exists && result.Owned && result.PlanMatches && result.PolicyMatches && result.FirewallMatches
 	return report, nil
 }

@@ -754,7 +754,7 @@ func doctorSingBox(ctx context.Context, report *DoctorReport, layout state.Layou
 	}
 	report.add("sing-box-binary", binaryErr == nil, publicCheckError(binaryErr, "sing-box executable is missing"))
 
-	driver := engine.NewSingBoxDriver(engine.SingBoxOptions{})
+	driver := engine.NewSingBoxDriver(engine.SingBoxOptions{RuleConverter: ruleconvert.NewSingBoxInspector()})
 	var versionErr error
 	if binaryErr == nil {
 		var output string

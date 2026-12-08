@@ -73,18 +73,26 @@ type listenerState struct {
 	Secret        string            `json:"secret"`
 }
 type Service struct {
-	root     string
-	mu       sync.Mutex
-	locks    map[string]*sync.Mutex
-	listener listenerState
-	server   *http.Server
-	Client   *http.Client
-	Convert  func(context.Context, []byte, Source) (Artifact, error)
+	inspectSingBox bool
+	root           string
+	mu             sync.Mutex
+	locks          map[string]*sync.Mutex
+	listener       listenerState
+	server         *http.Server
+	Client         *http.Client
+	Convert        func(context.Context, []byte, Source) (Artifact, error)
 }
 
 func New(root string) *Service {
 	return &Service{root: filepath.Join(root, ".boxctl", "rule-converter"), locks: map[string]*sync.Mutex{}}
 }
+
+// NewSingBoxInspector prepares provider declarations for the native offline
+// configuration check without downloading, starting a bridge or touching caches.
+func NewSingBoxInspector() *Service {
+	return &Service{inspectSingBox: true}
+}
+
 func (s *Service) initialize() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

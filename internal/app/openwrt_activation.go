@@ -300,25 +300,33 @@ func dynamicGatewayPlan(plan openwrt.GatewayPlan, capture engine.CapturePlan) (o
 }
 
 func (activation *OpenWrtActivation) Diagnose(ctx context.Context, _ engine.PreparedCore) (openwrt.CheckResult, error) {
-	activation.mu.Lock()
-	defer activation.mu.Unlock()
-	lock, err := activation.Locks.Lock(ctx, "gateway-dns")
-	if err != nil {
-		return openwrt.CheckResult{}, err
-	}
-	if err := authorizeOpenWrtRootLocked(activation.Locks, activation.State.Root, false); err != nil {
-		return openwrt.CheckResult{}, errors.Join(err, lock.Unlock())
-	}
-	active, err := activation.loadActiveGatewayState()
-	if err != nil {
-		return openwrt.CheckResult{}, errors.Join(fmt.Errorf("load active gateway generation: %w", err), lock.Unlock())
-	}
-	plan, err := activation.refreshActiveGatewayPlan(ctx, active)
-	if err != nil {
-		return openwrt.CheckResult{}, errors.Join(err, lock.Unlock())
-	}
-	result, diagnoseErr := activation.gateway.Check(ctx, plan)
-	return result, errors.Join(diagnoseErr, lock.Unlock())
+	var result openwrt.CheckResult
+	err := activation.inspectGateway(ctx, func(_ activeGatewayState, plan openwrt.GatewayPlan) error {
+		var err error
+		result, err = activation.gateway.Check(ctx, plan)
+		return err
+	})
+	return result, err
+}
+
+// inspectGateway reads only durable state. The same context-aware host lock used
+// by writers pins the generation across readiness, plan discovery and nft checks.
+// lastPlan belongs to the in-process mutex and is never accessed on this path.
+func (activation *OpenWrtActivation) inspectGateway(ctx context.Context, inspect func(activeGatewayState, openwrt.GatewayPlan) error) error {
+	return activation.Locks.WithLock(ctx, "gateway-dns", func() error {
+		if err := authorizeOpenWrtRootLocked(activation.Locks, activation.State.Root, false); err != nil {
+			return err
+		}
+		active, err := activation.loadActiveGatewayState()
+		if err != nil {
+			return fmt.Errorf("load active gateway generation: %w", err)
+		}
+		plan, err := activation.refreshActiveGatewayPlan(ctx, active)
+		if err != nil {
+			return err
+		}
+		return inspect(active, plan)
+	})
 }
 
 // withTransaction serializes the nftables, policy-route, and dnsmasq ownership
