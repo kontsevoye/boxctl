@@ -4,10 +4,12 @@ The integration baseline is `0d3a8483c7b9091a75947b2fc12e517024581be4`. Track na
 
 | Track | Deliverable | Dependencies | Last verified state |
 | --- | --- | --- | --- |
-| CLI | Authenticated client, command inventory and action matrix in `docs/cli-parity.md` | Panel API, router reset contract | Implementation assigned |
-| TUI | Interactive Bubble Tea views and actions in `docs/tui.md` | CLI action catalogue and client | Implementation assigned |
-| Gateway | Lifecycle protection, Connections reset, test evidence in `docs/core-downtime-guard.md` | Existing gateway ownership, fw4 and package lifecycle | Implementation assigned |
-| MCP | Shipped stdio entry point, schemas, tool inventory in `docs/mcp.md` | CLI client and router reset contract | Implementation assigned |
+| Diagnostics API | Fixed read-only doctor and firewall checks | Shared by CLI, TUI and MCP | Accepted at `a48bf46`, full `make check` passed |
+| History | Continuously observed recent closures in `docs/connection-history.md` | Running engine generation and lifecycle | In development |
+| CLI | Authenticated client, command inventory and action matrix in `docs/cli-parity.md` | Panel API, router reset contract | In development |
+| TUI | Interactive Bubble Tea views and actions in `docs/tui.md` | CLI action catalogue and client | Submitted at `eef790c`, under independent review |
+| Gateway | Lifecycle protection, Connections reset, test evidence in `docs/core-downtime-guard.md` | Existing gateway ownership, fw4 and package lifecycle | In development |
+| MCP | Shipped stdio entry point, schemas, tool inventory in `docs/mcp.md` | CLI client and router reset contract | Initial review of `f7c8954` requested schema, coverage and error-reporting changes |
 | Runtime audit | Sanitized observations and any reproducible fixes in `docs/runtime-audit.md` | Read-only access to retained logs | Investigation assigned |
 
 ## CLI and TUI acceptance
@@ -23,6 +25,8 @@ Inventory each actual user action in the frontend and map it to its command, inp
 | Profiles and configuration | List, inspect, create, update, activate, remove, refresh, detach, validate, save and apply |
 | Subscriptions and rule lists | Add, inspect, edit, enable/disable, refresh, remove, regenerate and apply where supported |
 | Administration | Settings including OpenWrt UCI, saved/active state, backups, logs, service lifecycle, updates, dashboard and authentication operations |
+
+A first-time client must be able to filter an earlier observed closure, even when nobody had a dashboard or agent session open. Retain up to 500 closures in memory and separate engine generations. Document sampling and retention limits. Verify unattended Mac client access against a separate router instance.
 
 ## Gateway acceptance
 
@@ -45,3 +49,9 @@ Record versions, active engine, uptimes, event window and available rotations. C
 1. Assign an independent review to every completed worker diff. Resolve or document each finding and recheck fixes against the final diff.
 2. Verify integrated CLI/TUI/MCP entry points, authorization, Go and frontend checks, script and lint checks, browser preview and isolated OpenWrt packet tests. Inspect staged release material for private information.
 3. Push the accepted master commit by fast-forward. Monitor the push workflow through publication. Verify remote master and the release tag against the tested SHA, then download and hash the raw arm64 binary, bundle and APK against their published SHA-256 files.
+
+## Verification log
+
+- The baseline release binary matched the published SHA-256 `aa86cb90d7c878b49d84c8f7bb5f50fa4e7e810d47af867223a23781d4c1b27b`. The unmodified integration suite passed in OpenWrt 25.12.5 with Mihomo 1.19.34 and sing-box 1.14.8, including traffic, hot reload, core switches, manager crash recovery and cleanup.
+- Diagnostics review identified generation mixing, lock cancellation and false failures for converted rule sets. The follow-up review identified resolver access during offline validation and a missing outbound check. Regression tests exercise writer contention during readiness, cancellation, offline provider validation and private-error suppression. The final review accepted `a48bf46` after race-enabled tests.
+- A native Mac CLI queried status on a separate OpenWrt 25.12.5 VM through an SSH tunnel with host-key verification. The Mac MCP process negotiated stdio, read status, created a synthetic rule list, read it back and deleted it. Each process logged in using the panel password file. The panel was the baseline release for this compatibility run.
