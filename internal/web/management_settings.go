@@ -11,6 +11,7 @@ type ManagementConfig struct {
 	AllowedHosts   string `json:"allowedHosts"`
 	TLSCertificate string `json:"tlsCertificate"`
 	TLSKey         string `json:"tlsKey"`
+	CaptureGuard   string `json:"captureGuard"`
 }
 
 type ManagementSettings struct {

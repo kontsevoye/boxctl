@@ -193,3 +193,25 @@ func TestManagementTLSUsesStartupRulesAndChecksMatchingFiles(t *testing.T) {
 		t.Fatal("accepted invalid key")
 	}
 }
+
+func TestCaptureGuardUCIMigrationAndRestart(t *testing.T) {
+	service := &ManagementSettingsService{}
+	for _, test := range []struct {
+		saved, active string
+		restart       bool
+	}{
+		{"", "", false},
+		{"enforce", "", false},
+		{"off", "enforce", true},
+		{"off", "off", false},
+	} {
+		service.Active.CaptureGuard = test.active
+		view := service.view(openwrt.ManagementSnapshot{Config: openwrt.ManagementConfig{CaptureGuard: test.saved}})
+		if view.RestartRequired != test.restart || view.CaptureGuard == "" {
+			t.Errorf("unexpected settings view %+v", view)
+		}
+	}
+	if err := service.validate(openwrt.ManagementConfig{CaptureGuard: "maybe"}); err == nil {
+		t.Fatal("accepted invalid guard mode")
+	}
+}

@@ -8,7 +8,7 @@ import { ErrorPanel, Loading } from './Common'
 import { useConfirm } from './ConfirmDialog'
 
 interface ManagementDraft { values: ManagementConfig; saved: ManagementSettings }
-export const managementConfigFields = ['publicOrigin', 'allowedHosts', 'tlsCertificate', 'tlsKey'] as const
+export const managementConfigFields = ['publicOrigin', 'allowedHosts', 'tlsCertificate', 'tlsKey', 'captureGuard'] as const
 type ConfigField = typeof managementConfigFields[number]
 type ValidationErrors = Partial<Record<ConfigField, string>>
 
@@ -131,6 +131,14 @@ export function ManagementSettingsPanel({ active }: { active: boolean }) {
           </div>
         </fieldset>
       </section>
+      <section className="du-card panel settings-section">
+        <label><span>{t('panelSettings_captureGuard')}</span>
+          <select className="du-select" disabled={blocked} value={draft.values.captureGuard ?? 'enforce'} onChange={event => update('captureGuard', event.currentTarget.value)}>
+            <option value="enforce">{t('captureGuardEnforce')}</option><option value="off">{t('captureGuardOff')}</option>
+          </select>
+          <small>{t('captureGuardHint')}</small>
+        </label>
+      </section>
       <div className={`settings-save-bar${dirty ? ' is-dirty' : ''}`}>
         <span className="settings-save-status" role="status">{dirty ? <Circle size={9} fill="currentColor" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}{t(dirty ? 'settingsUnsaved' : 'settingsUpToDate')}</span>
         <div className="settings-save-actions">
@@ -148,7 +156,7 @@ export function ManagementSettingsPanel({ active }: { active: boolean }) {
 }
 
 export function configValues(settings: ManagementConfig): ManagementConfig {
-  return { publicOrigin: settings.publicOrigin, allowedHosts: settings.allowedHosts, tlsCertificate: settings.tlsCertificate, tlsKey: settings.tlsKey }
+  return { captureGuard: settings.captureGuard, publicOrigin: settings.publicOrigin, allowedHosts: settings.allowedHosts, tlsCertificate: settings.tlsCertificate, tlsKey: settings.tlsKey }
 }
 
 export function managementConfigChanged(values: ManagementConfig, saved: ManagementConfig): boolean {

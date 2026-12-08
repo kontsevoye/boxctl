@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { configValues, managementConfigChanged, managementPublicURL, validateManagementConfig } from './ManagementSettingsPanel'
 import type { ManagementConfig, ManagementSettings } from '../types'
 
-const values: ManagementConfig = { publicOrigin: 'https://panel.example', allowedHosts: 'router.lan', tlsCertificate: '', tlsKey: '' }
+const values: ManagementConfig = { captureGuard: 'enforce', publicOrigin: 'https://panel.example', allowedHosts: 'router.lan', tlsCertificate: '', tlsKey: '' }
 
 describe('panel access settings', () => {
-  it('submits exactly the four configurable fields', () => {
+  it('submits exactly the configurable UCI fields', () => {
     const saved: ManagementSettings = { ...values, supported: true, revision: 'current', pendingChanges: false, restartRequired: true }
     expect(configValues(saved)).toEqual(values)
     expect(managementConfigChanged(values, saved)).toBe(false)
+    expect(managementConfigChanged({ ...values, captureGuard: 'off' }, saved)).toBe(true)
     expect(managementConfigChanged({ ...values, allowedHosts: '' }, saved)).toBe(true)
   })
 

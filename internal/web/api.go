@@ -868,28 +868,35 @@ type ConvertedRuleService interface {
 	ConvertedRules(context.Context) ([]ruleconvert.Status, error)
 }
 
+type RouterResetResult struct {
+	Status    string `json:"status"`
+	Core      string `json:"core"`
+	Conntrack string `json:"conntrack"`
+}
+
 type Services struct {
-	ConvertedRules        ConvertedRuleService
-	Credentials           CredentialService
-	AdminSetup            AdminSetupService
-	SessionSecrets        SessionSecretStore
-	Passkeys              PasskeyStore
-	Status                StatusService
-	Engines               EngineService
-	Settings              SettingsService
-	ManagementSettings    ManagementSettingsService
-	Config                ConfigService
-	Profiles              ProfileService
-	ProxySubscriptions    ProxySubscriptionService
-	RuleLists             RuleListService
-	FakeIPWhitelist       FakeIPWhitelistService
-	Backups               BackupService
-	CoreUpdates           CoreUpdateService
-	ManagerUpdates        ManagerUpdateService
-	ExternalDashboard     ExternalDashboardService
-	ExternalDashboardHTTP http.Handler
-	Core                  CoreService
-	Lifecycle             LifecycleService
-	Firewall              FirewallService
-	SystemLogs            SystemLogService
+	ResetRouterConnections func(context.Context) RouterResetResult
+	ConvertedRules         ConvertedRuleService
+	Credentials            CredentialService
+	AdminSetup             AdminSetupService
+	SessionSecrets         SessionSecretStore
+	Passkeys               PasskeyStore
+	Status                 StatusService
+	Engines                EngineService
+	Settings               SettingsService
+	ManagementSettings     ManagementSettingsService
+	Config                 ConfigService
+	Profiles               ProfileService
+	ProxySubscriptions     ProxySubscriptionService
+	RuleLists              RuleListService
+	FakeIPWhitelist        FakeIPWhitelistService
+	Backups                BackupService
+	CoreUpdates            CoreUpdateService
+	ManagerUpdates         ManagerUpdateService
+	ExternalDashboard      ExternalDashboardService
+	ExternalDashboardHTTP  http.Handler
+	Core                   CoreService
+	Lifecycle              LifecycleService
+	Firewall               FirewallService
+	SystemLogs             SystemLogService
 }

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,10 +76,12 @@ type OpenWrtActivation struct {
 	// State contains root-scoped settings and the durable DNS backup. Locks is
 	// a system-wide namespace because nftables, policy routing, and dnsmasq are
 	// host-global even when two processes select different data roots.
-	State   state.Store
-	Locks   state.Store
-	gateway gatewayController
-	dns     dnsController
+	State            state.Store
+	Locks            state.Store
+	pendingGuardMode *string
+	guard            *captureGuard
+	gateway          gatewayController
+	dns              dnsController
 
 	mu       sync.Mutex
 	lastPlan *openwrt.GatewayPlan
@@ -105,7 +108,9 @@ func newOpenWrtActivation(root, lockRoot string, runner openwrt.Runner) (*OpenWr
 		return nil, err
 	}
 	dns := openwrt.NewDNSManager(runner)
-	return &OpenWrtActivation{Layout: layout, State: store, Locks: locks, gateway: execGateway{runner: runner}, dns: dns}, nil
+	activation := &OpenWrtActivation{Layout: layout, State: store, Locks: locks, gateway: execGateway{runner: runner}, dns: dns, guard: &captureGuard{runner: runner, file: fw4GuardFile, owner: fmt.Sprintf("boxctl:capture:v1:%.12x", sha256.Sum256([]byte(layout.Root)))}}
+	activation.guard.afterReload = activation.restoreFirewallAfterOffload
+	return activation, nil
 }
 
 func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engine.PreparedCore) error {
@@ -126,6 +131,9 @@ func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engi
 		}
 		backup, _, err := activation.ensureDNSBackup(ctx)
 		if err != nil {
+			return err
+		}
+		if err := activation.protect(ctx, &plan, false); err != nil {
 			return err
 		}
 		if err := activation.gateway.Apply(ctx, plan); err != nil {
@@ -150,6 +158,9 @@ func (activation *OpenWrtActivation) Deactivate(ctx context.Context, prepared en
 		return nil
 	}
 	return activation.withTransaction(ctx, false, func() error {
+		if err := activation.restoreGuardLocked(ctx); err != nil {
+			return err
+		}
 		plan, planErr := activation.planForCleanup(ctx, prepared)
 		backup, backupErr := activation.loadDNSBackup()
 		var restoreErr error
@@ -215,6 +226,9 @@ func (activation *OpenWrtActivation) Reconcile(ctx context.Context, _ engine.Pre
 		if err != nil {
 			return err
 		}
+		if err := activation.protect(ctx, &plan, false); err != nil {
+			return err
+		}
 		if err := activation.gateway.Apply(ctx, plan); err != nil {
 			return errors.Join(err, activation.rollbackLocked(ctx, plan, backup))
 		}
@@ -256,18 +270,21 @@ func (activation *OpenWrtActivation) RefreshDynamicCapture(ctx context.Context, 
 			return err
 		}
 		active.Plan = plan
+		if err := activation.protect(ctx, &plan, false); err != nil {
+			return err
+		}
 		if err := activation.gateway.Apply(ctx, plan); err != nil {
 			return err
 		}
 		if err := activation.saveActiveGatewayState(active); err != nil {
 			rollbackContext, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 			defer cancel()
-			return errors.Join(err, activation.gateway.Apply(rollbackContext, previousPlan))
+			return errors.Join(err, activation.protect(rollbackContext, &previousPlan, true), activation.gateway.Apply(rollbackContext, previousPlan))
 		}
 		copy := plan
 		activation.lastPlan = &copy
 		refreshed = cloneCapturePlan(candidate)
-		return nil
+		return activation.protect(ctx, &plan, true)
 	})
 	return refreshed, err
 }

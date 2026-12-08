@@ -55,7 +55,7 @@ type LifecycleSnapshot struct {
 	LastChecked time.Time
 }
 
-// Lifecycle provides the core -> gateway -> DNS transaction and fail-open
+// Lifecycle provides the core -> gateway -> DNS transaction and owned-state
 // crash monitor. It never holds its mutex while running external commands.
 type Lifecycle struct {
 	Preparer        ActivePreparer
@@ -156,6 +156,11 @@ func (lifecycle *Lifecycle) startLocked(ctx context.Context) error {
 			return lifecycle.failAfterRollback(fmt.Errorf("recover stale owned activation: %w", err))
 		}
 	}
+	if guard, ok := lifecycle.Activation.(captureProtector); ok {
+		if err := guard.ProtectStart(ctx); err != nil {
+			return lifecycle.fail(err)
+		}
+	}
 	lifecycle.setState(LifecycleStarting, "")
 	prepareContext, cancelPrepare := context.WithTimeout(ctx, lifecycle.PrepareTimeout)
 	prepared, err := lifecycle.Preparer.PrepareActive(prepareContext)
@@ -163,7 +168,7 @@ func (lifecycle *Lifecycle) startLocked(ctx context.Context) error {
 	if err != nil {
 		return lifecycle.fail(fmt.Errorf("prepare active core: %w", err))
 	}
-	if err := lifecycle.startPreparedLocked(ctx, prepared); err != nil {
+	if err := lifecycle.startAndCommitCapture(ctx, prepared, nil); err != nil {
 		return err
 	}
 	lifecycle.recordSuccessfulStart(prepared)
@@ -191,7 +196,10 @@ func (lifecycle *Lifecycle) startPreparedLockedWithAcceptance(
 	lifecycle.snap.Prepared = prepared
 	lifecycle.mu.Unlock()
 	startContext, cancelStart := context.WithTimeout(ctx, lifecycle.StartTimeout)
-	startErr := lifecycle.Core.Start(startContext, prepared)
+	startErr := lifecycle.prepareCapture(startContext, prepared)
+	if startErr == nil {
+		startErr = lifecycle.Core.Start(startContext, prepared)
+	}
 	cancelStart()
 	if startErr != nil {
 		rollbackErr := lifecycle.rollback(ctx, prepared)
@@ -284,6 +292,10 @@ func (lifecycle *Lifecycle) SwitchPrepared(ctx context.Context, target engine.Pr
 		}
 	}()
 
+	if err := lifecycle.prepareCapture(ctx, target); err != nil {
+		engine.CleanupPreparedRuntime(target)
+		return true, err
+	}
 	ctx, finishGuard, guardErr := lifecycle.beginRestartGuard(ctx, current.Prepared)
 	if guardErr != nil {
 		engine.CleanupPreparedRuntime(target)
@@ -310,6 +322,9 @@ func (lifecycle *Lifecycle) SwitchPrepared(ctx context.Context, target engine.Pr
 			rollbackConsumed, restoreErr = lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared)
 		}
 		return true, errors.Join(fmt.Errorf("commit active profile: %w", err), stopErr, wrapLifecycleRollbackError(restoreErr))
+	}
+	if err := lifecycle.commitCapture(ctx); err != nil {
+		return true, err
 	}
 	lifecycle.recordSuccessfulStart(target)
 	return true, nil
@@ -361,6 +376,10 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 			engine.CleanupPreparedRuntime(rollbackPrepared)
 		}
 	}()
+	if err := lifecycle.prepareCapture(ctx, target); err != nil {
+		engine.CleanupPreparedRuntime(target)
+		return true, err
+	}
 	ctx, finishGuard, guardErr := lifecycle.beginRestartGuard(ctx, current.Prepared)
 	if guardErr != nil {
 		engine.CleanupPreparedRuntime(target)
@@ -378,11 +397,10 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 		cancelRecovery()
 		return true, errors.Join(fmt.Errorf("start replacement generation: %w", err), wrapLifecycleRollbackError(restoreErr))
 	}
-	if commit == nil {
-		lifecycle.recordSuccessfulStart(target)
-		return true, nil
+	if commit != nil {
+		err = commit()
 	}
-	if err := commit(); err != nil {
+	if err != nil {
 		recoveryContext, cancelRecovery := lifecycle.recoveryContext()
 		defer cancelRecovery()
 		stopErr := lifecycle.stopLocked(recoveryContext)
@@ -391,6 +409,9 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 			rollbackConsumed, restoreErr = lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared)
 		}
 		return true, errors.Join(fmt.Errorf("commit replacement generation: %w", err), stopErr, wrapLifecycleRollbackError(restoreErr))
+	}
+	if err := lifecycle.commitCapture(ctx); err != nil {
+		return true, err
 	}
 	lifecycle.recordSuccessfulStart(target)
 	return true, nil
@@ -402,8 +423,20 @@ func (lifecycle *Lifecycle) restorePreparedAfterFailure(ctx context.Context, pre
 		return false, errors.New("rollback start skipped because the failed target generation may still own the core or dataplane")
 	}
 	accepted := false
-	err := lifecycle.startPreparedLockedWithAcceptance(ctx, prepared, func() { accepted = true })
+	err := lifecycle.startAndCommitCapture(ctx, prepared, func() { accepted = true })
 	return accepted, err
+}
+
+// Initial starts and rollbacks have no profile commit pending. A switch
+// keeps both classifications until its caller commits the new selection.
+func (lifecycle *Lifecycle) startAndCommitCapture(ctx context.Context, prepared engine.PreparedCore, onAccepted func()) error {
+	if err := lifecycle.startPreparedLockedWithAcceptance(ctx, prepared, onAccepted); err != nil {
+		return err
+	}
+	if err := lifecycle.commitCapture(ctx); err != nil {
+		return lifecycle.failAfterRollback(errors.Join(err, lifecycle.rollback(ctx, prepared)))
+	}
+	return nil
 }
 
 func wrapLifecycleRollbackError(err error) error {
@@ -446,7 +479,7 @@ func (lifecycle *Lifecycle) Adopt(prepared engine.PreparedCore, health engine.He
 // RecoverAdopted accepts a process which survived an unrequested manager crash.
 // Unlike the verified handoff path, it rebuilds the exact adopted generation's
 // packet path and DNS ownership before reporting Running. Any failure follows
-// the normal fail-open rollback: activation is removed before the core stops,
+// the normal activation rollback: activation is removed before the core stops,
 // while a failed cleanup keeps the core alive in CleanupFailed for retry.
 func (lifecycle *Lifecycle) RecoverAdopted(ctx context.Context, prepared engine.PreparedCore, health engine.HealthStatus) error {
 	if err := lifecycle.lockOperation(ctx); err != nil {
@@ -490,6 +523,9 @@ func (lifecycle *Lifecycle) RecoverAdopted(ctx context.Context, prepared engine.
 	if postActivateErr != nil {
 		rollbackErr := lifecycle.rollback(ctx, prepared)
 		return lifecycle.failAfterRollback(errors.Join(fmt.Errorf("adopted core readiness failed after gateway activation: %w", postActivateErr), rollbackErr))
+	}
+	if err := lifecycle.commitCapture(ctx); err != nil {
+		return lifecycle.failAfterRollback(errors.Join(err, lifecycle.rollback(ctx, prepared)))
 	}
 	lifecycle.mu.Lock()
 	lifecycle.snap = LifecycleSnapshot{
@@ -577,7 +613,7 @@ func (lifecycle *Lifecycle) stopWithCleanupLocked(ctx context.Context, forceClea
 	lifecycle.mu.Lock()
 	lifecycle.snap.LastChecked = time.Now().UTC()
 	if stopErr != nil {
-		// Capture is gone, so traffic is fail-open, but a failed Stop cannot
+		// Capture is gone, but a failed Stop cannot
 		// prove the process or its private runtime are no longer in use.
 		lifecycle.snap.State = LifecycleFailed
 		lifecycle.snap.LastError = stopErr.Error()
@@ -592,7 +628,7 @@ func (lifecycle *Lifecycle) stopWithCleanupLocked(ctx context.Context, forceClea
 		lifecycle.Logger.Error("core stop failed after selective routing cleanup", "error", stopErr)
 		return stopErr
 	}
-	lifecycle.Logger.Info("selective routing stopped; traffic is fail-open")
+	lifecycle.Logger.Info("selective routing stopped")
 	return nil
 }
 
@@ -601,6 +637,9 @@ func (lifecycle *Lifecycle) Restart(ctx context.Context) error {
 		return err
 	}
 	defer lifecycle.opMu.Unlock()
+	if _, ok := lifecycle.Activation.(captureProtector); ok && lifecycle.Snapshot().State == LifecycleRunning {
+		return lifecycle.restartPreparedLocked(ctx)
+	}
 	if _, panel := ctx.Value(panelRestartKey{}).(string); panel && lifecycle.RestartGuard != nil && lifecycle.Snapshot().State == LifecycleRunning {
 		enabled, err := lifecycle.RestartGuard.Enabled()
 		if err != nil {
@@ -627,6 +666,9 @@ func (lifecycle *Lifecycle) RestartIfRunning(ctx context.Context) (bool, error) 
 	defer lifecycle.opMu.Unlock()
 	if lifecycle.Snapshot().State != LifecycleRunning {
 		return false, nil
+	}
+	if _, ok := lifecycle.Activation.(captureProtector); ok {
+		return true, lifecycle.restartPreparedLocked(ctx)
 	}
 	if _, panel := ctx.Value(panelRestartKey{}).(string); panel && lifecycle.RestartGuard != nil {
 		enabled, err := lifecycle.RestartGuard.Enabled()
@@ -741,7 +783,7 @@ func (lifecycle *Lifecycle) Monitor(ctx context.Context) {
 		cancel()
 		lifecycle.recordHealth(health, err)
 		if !health.Running {
-			lifecycle.Logger.Error("core exited; removing capture for fail-open recovery", "error", err)
+			lifecycle.Logger.Error("core exited; restoring DNS and removing capture", "error", err)
 			recoveryContext, cancelRecovery := lifecycle.recoveryContext()
 			_ = lifecycle.stopLocked(recoveryContext)
 			cancelRecovery()
@@ -879,4 +921,24 @@ func (lifecycle *Lifecycle) recordHealth(health engine.HealthStatus, err error) 
 		lifecycle.snap.LastError = ""
 	}
 	lifecycle.mu.Unlock()
+}
+
+type captureProtector interface {
+	ProtectStart(context.Context) error
+	PrepareCapture(context.Context, engine.PreparedCore) error
+	CommitCapture(context.Context) error
+}
+
+func (lifecycle *Lifecycle) prepareCapture(ctx context.Context, prepared engine.PreparedCore) error {
+	if guard, ok := lifecycle.Activation.(captureProtector); ok {
+		return guard.PrepareCapture(ctx, prepared)
+	}
+	return nil
+}
+
+func (lifecycle *Lifecycle) commitCapture(ctx context.Context) error {
+	if guard, ok := lifecycle.Activation.(captureProtector); ok {
+		return guard.CommitCapture(ctx)
+	}
+	return nil
 }

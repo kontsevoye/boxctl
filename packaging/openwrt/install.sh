@@ -208,6 +208,12 @@ if [ "$PREFER_SEAMLESS" = "1" ]; then
 	printf '%s\n' 'falling back to the transactional installer; the managed service will restart'
 fi
 
+# Migrate a live legacy gateway before its old daemon can remove capture.
+# A protection failure must abort before installing rollback traps that stop it.
+if [ "$WAS_RUNNING" = 1 ] && [ -f "$ROOT/.boxctl/active-gateway.json" ]; then
+	BOXCTL_ROOT="$ROOT" "$SOURCE_BINARY" fw guard-restore
+fi
+
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BACKUP_DIR="/tmp/boxctl-install-${STAMP}-$$"
 mkdir "$BACKUP_DIR"

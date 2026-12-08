@@ -144,3 +144,5 @@ wait_origin
 put_setting '{"coreRestartGuard":false}' >"$output/restart-guard-disabled.json"
 if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
 printf 'restart guard: IPv4/IPv6 restart, router access, fw4 reload, new egress and kernel expiry passed\n'
+
+sh -x /mnt/integration-input/guest/capture-guard-flows.sh "$output/guard-flows" "$cookie_jar" "$csrf_token"

@@ -1199,3 +1199,22 @@ var (
 	_ CoreBackend     = (*engine.MihomoDriver)(nil)
 	_ web.CoreService = (*CoreService)(nil)
 )
+
+func resetRouterConnections(ctx context.Context, closeCore func(context.Context) error, flush func() error) web.RouterResetResult {
+	result := web.RouterResetResult{Core: "closed", Conntrack: "flushed", Status: "complete"}
+	if err := closeCore(ctx); err != nil {
+		result.Status = "partial"
+		result.Core = "failed"
+		if errors.Is(err, web.ErrUnavailable) || errors.Is(err, engine.ErrUnsupported) {
+			result.Core = "unavailable"
+		}
+	}
+	if err := flush(); err != nil {
+		result.Conntrack = "failed"
+		result.Status = "partial"
+		if result.Core != "closed" {
+			result.Status = "failed"
+		}
+	}
+	return result
+}

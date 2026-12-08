@@ -7,3 +7,4 @@
 /etc/rc.d/S21boxctl
 /lib/upgrade/keep.d/boxctl
 /etc/apk/protected_paths.d/boxctl.list
+/etc/nftables.d/88-boxctl-capture-guard.nft

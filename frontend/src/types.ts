@@ -395,6 +395,7 @@ export interface LogEntry {
 }
 
 export interface ManagementConfig {
+  captureGuard?: string
   publicOrigin: string
   allowedHosts: string
   tlsCertificate: string

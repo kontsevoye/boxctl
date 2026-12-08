@@ -52,8 +52,13 @@ ip route replace default via 192.168.113.2 dev "$prep_device"
 mkdir -p /tmp/resolv.conf.d
 printf 'nameserver 192.168.113.3\n' >/tmp/resolv.conf.d/resolv.conf.auto
 {
-	apk update
-	apk add ip-full kmod-tun kmod-inet-diag kmod-nft-tproxy nftables-json curl ca-bundle kmod-veth iperf3 jq socat
+	# A short repository/CDN read can leave an installed package marked broken.
+	# apk fix retries those incomplete extractions before the NIC is removed.
+	for attempt in 1 2 3; do
+		if apk update && apk add conntrack kmod-nft-offload ip-full kmod-tun kmod-inet-diag kmod-nft-tproxy nftables-json curl ca-bundle kmod-veth iperf3 jq socat && apk fix && command -v socat; then break; fi
+		[ "$attempt" -lt 3 ] || exit 1
+		sleep 1
+	done
 } >"${output}/apk.log" 2>&1 || die 'package installation failed'
 
 note 'isolating the package network'
@@ -576,7 +581,10 @@ assert_status_resources mihomo-tagged || die 'tagged Mihomo process resource sta
 
 note 'verifying panel restart traffic guard and kernel expiry'
 sh -x "$input/guest/restart-guard.sh" "$output" "$manager_pid" "$core_pid" "$csrf_token" >"$output/restart-guard-traffic.log" 2>&1 || die 'restart guard traffic test failed'
-wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'Mihomo did not recover after guarded restart'
+wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || {
+	capture_service_diagnostics
+	die 'Mihomo did not recover after guarded restart'
+}
 core_pid=$(exact_pid "$mihomo_binary")
 
 note 'running captured and direct traffic flows'
@@ -703,10 +711,18 @@ mkdir -p "${output}/hot-reload-traffic"
 "$input/guest/traffic.sh" "${output}/hot-reload-traffic" "$manager_pid" "$core_pid" || \
 	die 'captured or direct traffic failed after hot reload and adoption'
 
-note 'checking stop and second start'
+note 'checking legacy gateway migration, stop and second start'
+# A previous release published the active gateway, but had no persistent guard.
+# Retain its live capture while recreating that upgrade state in the fixture.
+[ -s "$root/.boxctl/active-gateway.json" ] || die 'missing legacy input'
+rm "$root/.boxctl/capture-guard.json" /etc/nftables.d/88-boxctl-capture-guard.nft
+nft delete table inet boxctl_capture_guard
 /etc/init.d/boxctl stop
 assert_stopped
 assert_dns_restored first-stop
+[ -s "$root/.boxctl/capture-guard.json" ] || die 'legacy plan was lost on stop'
+nft list table inet boxctl_capture_guard >"$output/legacy-stop-guard.nft"
+[ -s /etc/nftables.d/88-boxctl-capture-guard.nft ] || die 'missing boot guard after migration'
 /etc/init.d/boxctl start
 wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'service did not recover after a second start'
 core_pid=$(exact_pid "$mihomo_binary")

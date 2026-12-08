@@ -137,6 +137,7 @@ required_dependencies = {
     "firewall4",
     "ip-full",
     "kmod-inet-diag",
+    "kmod-nf-conntrack-netlink",
     "kmod-nft-tproxy",
     "kmod-tun",
     "nftables-json",
