@@ -51,7 +51,13 @@ func executePanel(ctx context.Context, args []string, s Streams) error {
 		flags.StringVar(&inputFile, "input", "", "read binary backup from file or - for stdin")
 	}
 	if id == "backups.export" {
-		flags.StringVar(&outputFile, "output", "", "write binary backup to a new owner-only file")
+		flags.Func("output", "write binary backup to a new owner-only file", func(value string) error {
+			if strings.TrimSpace(value) == "" {
+				return errors.New("backup output path is empty")
+			}
+			outputFile = value
+			return nil
+		})
 	}
 	for _, key := range a.Params {
 		flags.Func(key, "action parameter", func(value string) error { opts.Params[key] = value; return nil })
@@ -66,7 +72,13 @@ func executePanel(ctx context.Context, args []string, s Streams) error {
 		return usage("--samples selects a finite observation; omit it with --watch")
 	}
 	if bodyFile != "" {
-		body, err := readPanelInput(bodyFile, s.In, 1<<20)
+		var body []byte
+		var err error
+		if bodyFile == "-" {
+			body, err = readPanelInput(bodyFile, s.In, 1<<20)
+		} else {
+			body, err = a.ReadBodyFile(bodyFile, 1<<20)
+		}
 		if err != nil {
 			return err
 		}

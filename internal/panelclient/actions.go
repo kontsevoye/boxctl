@@ -68,7 +68,7 @@ var catalog = []Action{
 	action("connections.closed", "GET", "/core/connections/stream", "Show recently observed closed connections", connectionParams, ""),
 	action("connections.close", "DELETE!", "/core/connections/{id}", "Close one core connection", "id!", ""),
 	action("connections.close-all", "DELETE!", "/core/connections", "Close all connections owned by the active core", "", ""),
-	action("connections.reset-router", "POST!", "/router/connections/reset", "Reset core and router-wide conntrack connections", "", ""),
+	action("connections.reset-router", "POST!", "/router/connections/reset", "Close core connections, flush router conntrack and retire offloaded flows", "", ""),
 	action("groups.list", "GET", "/core/proxies", "List groups, selections and options", "group type search", ""),
 	action("groups.get", "GET", "/core/proxies", "Inspect a single named group", "group!", ""),
 	action("groups.select", "PUT", "/core/proxies", "Select a proxy in a group", "", "{\"group\":\"GROUP\",\"proxy\":\"PROXY\"}"),

@@ -115,15 +115,19 @@ boxctl panel backups import --input ./router-backup.bin --confirm
   unhealthy diagnostic checks, mixed batch results and partial/failed router
   resets retain their structured result on stdout and return **1**.
 * Use `--body-file FILE` or `--body-file -` for JSON request objects, including
-  nested settings and multiline profile content. Binary backup import uses
+  nested settings and multiline profile content. Password-bearing body files for
+  `setup.initialize` and `passkeys.delete` must be owner-only regular files
+  (0600 or 0400). Both accept stdin. Binary backup import uses
   `--input FILE|-`. Export with `--output FILE` creates a new 0600 archive
   and reports its path and size as JSON. Without a file, export returns a
   JSON string containing the standard base64-encoded archive.
 * `connections.close --id ID --confirm` affects one core connection.
   `connections.close-all --confirm` closes connections owned by the active
   core. `connections.reset-router --confirm` separately requests a core
-  close and router conntrack reset. Its result has `status`, `core` and
-  `conntrack`. Inspect component outcomes before retrying a partial result.
+  close, router conntrack flush and offload retirement. Its result has `status`,
+  `core`, `conntrack` and `offload`. Offload reports `retired`, `none` or `failed`.
+  Failed retirement returns a nonzero exit even when conntrack was flushed.
+  Inspect all component outcomes before retrying a partial result.
 * WebAuthn sign-in and enrollment require the operator's authenticator at the
   panel origin. `auth.passkey` and `passkeys.register` return the browser URL
   for that step. The resulting authenticated session belongs to that browser.
@@ -175,6 +179,22 @@ inherited YAML rule sequences use the raw config editor. Managed Mihomo
 rule lists have lowercase immutable names and format `text`. They use
 separate revisioned CRUD actions. `fake-ip.*` has its own revision.
 
+### Earlier panel versions
+
+On single-engine managers without an engine catalog, `engines.list` derives
+inventory from authenticated core capabilities. The client can check and install
+a legacy Mihomo update through `/core/update` after discovering the route and
+confirming the core identity. An ambiguous failed install is never replayed.
+
+When the scoped profile editor is unavailable, `profiles.config` and
+`rules.configured` can read an active Mihomo document after verifying its
+profile identity. Profile edits require a profile-specific write endpoint.
+On older managers two profiles can have the same content revision, and the
+active target can switch during a request. To deliberately save whichever
+configuration is active, use `config.get` and `config.save` with its revision.
+Omitted and whitespace-only apply modes are sent as `save`; unknown modes are
+rejected before writing.
+
 ## Per-action parity matrix
 
 Inventory sources are the shell, pages and panels in `frontend/src`, their
@@ -206,7 +226,7 @@ the connected manager. See [TUI controls](tui.md).
 | Show recently observed closed connections | `connections.closed` | `GET /core/connections/stream` | id, client, address, site, network, rule, chain, search, sort, order, samples, watch | Filtered connection rows with state |
 | Close one core connection | `connections.close` | `DELETE /core/connections/{id}` | **id**, **confirm** | null |
 | Close all connections owned by the active core | `connections.close-all` | `DELETE /core/connections` | **confirm** | null |
-| Reset core and router-wide conntrack connections | `connections.reset-router` | `POST /router/connections/reset` | **confirm** | Overall status and both component results |
+| Close core connections, flush router conntrack and retire offloaded flows | `connections.reset-router` | `POST /router/connections/reset` | **confirm** | Status plus core, conntrack and offload outcomes |
 | List groups, selections and options | `groups.list` | `GET /core/proxies` | group, type, search | Group array with selections and options |
 | Inspect a single named group | `groups.get` | `GET /core/proxies` | **group** | One group with selection and options |
 | Select a proxy in a group | `groups.select` | `PUT /core/proxies` | **body** | Selected group and proxy |

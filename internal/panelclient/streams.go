@@ -85,7 +85,8 @@ func (c *Client) Watch(ctx context.Context, id string, in Input, emit func(json.
 						return err
 					}
 				}
-				if event == "log" && in.Params["component"] != "" {
+				include := true
+				if event == "log" {
 					var entry record
 					if err := json.Unmarshal(raw, &entry); err != nil {
 						return err
@@ -94,13 +95,9 @@ func (c *Client) Watch(ctx context.Context, id string, in Input, emit func(json.
 					if component == "" {
 						component = "system"
 					}
-					if !strings.EqualFold(component, in.Params["component"]) {
-						name = ""
-						data.Reset()
-						continue
-					}
+					include = (in.Params["component"] == "" || strings.EqualFold(component, in.Params["component"])) && matchesList(id, entry, match, in.Params["search"])
 				}
-				if event != "log" || match(string(raw)) {
+				if include {
 					if err := emit(raw); err != nil {
 						return err
 					}

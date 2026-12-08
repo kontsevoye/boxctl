@@ -74,7 +74,11 @@ func (c *Client) batch(ctx context.Context, a Action, in Input) (json.RawMessage
 					continue
 				}
 				seen[key] = true
-				body, _ := json.Marshal(map[string]any{"proxy": name, "provider": provider, "url": "https://www.gstatic.com/generate_204", "timeoutMs": 5000})
+				probe := map[string]any{"proxy": name, "url": "https://www.gstatic.com/generate_204", "timeoutMs": 5000}
+				if provider != "" {
+					probe["provider"] = provider
+				}
+				body, _ := json.Marshal(probe)
 				work = append(work, batchItem{name, "proxies.delay", Input{Body: body}})
 			}
 		}

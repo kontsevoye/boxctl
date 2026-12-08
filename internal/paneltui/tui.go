@@ -117,7 +117,7 @@ func (m *model) open(a panelclient.Action) tea.Cmd {
 }
 
 func (m *model) submit() tea.Cmd {
-	r, err := collect(m.fields)
+	r, err := collect(m.action, m.fields)
 	if err != nil {
 		m.message = err.Error()
 		return nil

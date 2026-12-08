@@ -72,6 +72,15 @@ func TestFilesAndPasswordReview(t *testing.T) {
 	m := newModel(t.Context(), stubClient{}, nil)
 	m.open(a)
 	m.fields[len(m.fields)-1].input.SetValue("@" + bodyFile)
+	if err := os.Chmod(bodyFile, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(m.action, m.fields); err == nil {
+		t.Fatal("read password from a group-readable file")
+	}
+	if err := os.Chmod(bodyFile, 0400); err != nil {
+		t.Fatal(err)
+	}
 	if cmd := m.submit(); cmd != nil || m.screen != review {
 		t.Fatalf("expected review: %s", m.message)
 	}
@@ -82,7 +91,7 @@ func TestFilesAndPasswordReview(t *testing.T) {
 		t.Fatal("mask changed request")
 	}
 	m.fields[0].input.SetValue("another-id")
-	if _, err := collect(m.fields); err == nil {
+	if _, err := collect(m.action, m.fields); err == nil {
 		t.Fatal("mixed raw and property fields accepted")
 	}
 

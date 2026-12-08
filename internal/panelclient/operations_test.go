@@ -225,7 +225,7 @@ func TestRouterResetRequiresConfirmationAndReturnsPartialData(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&input) != nil || !input.Confirm {
 			t.Errorf("missing wire confirmation")
 		}
-		_, _ = w.Write([]byte(`{"data":{"status":"partial","core":{"ok":true},"conntrack":{"ok":false}}}`))
+		_, _ = w.Write([]byte(`{"data":{"status":"partial","core":"closed","conntrack":"flushed","offload":"failed"}}`))
 	}))
 	defer server.Close()
 	c, err := pc.New(server.URL)
@@ -234,7 +234,7 @@ func TestRouterResetRequiresConfirmationAndReturnsPartialData(t *testing.T) {
 		t.Fatal("unguarded reset")
 	}
 	raw, err := c.Run(t.Context(), "connections.reset-router", pc.Input{Confirm: true})
-	if err == nil || !strings.Contains(string(raw), "conntrack") || calls != 1 {
+	if err == nil || !strings.Contains(string(raw), `"offload":"failed"`) || calls != 1 {
 		t.Fatal("lost partial failure")
 	}
 }

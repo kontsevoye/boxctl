@@ -76,21 +76,9 @@ func FromEnv(ctx context.Context) (*Client, error) {
 	if path == "" {
 		return nil, errors.New("set BOXCTL_PASSWORD_FILE to the administrator password file")
 	}
-	f, err := os.Open(path) // #nosec G304 G703 -- explicitly selected local credential file, checked below.
+	b, err := readInputFile(path, 8192, true)
 	if err != nil {
-		return nil, fmt.Errorf("open password file: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("password file must be a regular file readable only by its owner (0600 or 0400)")
-	}
-	b, err := readLimited(f, 8192)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read password file: %w", err)
 	}
 	password := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
 	if password == "" {
@@ -232,6 +220,16 @@ func (a Action) Validate(in Input) error {
 	if len(a.Example) > 0 && len(in.Body) == 0 {
 		return invalid("%s requires a JSON object", a.ID)
 	}
+	switch a.ID {
+	case "config.save", "profiles.save":
+		if _, err := configSaveBody(in.Body); err != nil {
+			return err
+		}
+	case "rules.create", "rules.update", "rules.delete":
+		if _, err := applyMode(in.Params["apply"]); err != nil {
+			return err
+		}
+	}
 	if a.ID == "backups.import" {
 		if len(in.Binary) == 0 || len(in.Binary) > MaxBackup {
 			return invalid("expected a nonempty backup no larger than 32 MiB")
@@ -289,6 +287,22 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 		return json.Marshal(map[string]string{"url": c.origin + path})
 	}
 	switch id {
+	case "engines.list":
+		return c.engineList(ctx)
+	case "engines.check", "engines.install":
+		return c.engineUpdate(ctx, a, path, in)
+	case "profiles.validate":
+		documentPath := strings.TrimSuffix(path, "/validate")
+		_, legacy, err := c.profileDocument(ctx, documentPath, in.Params["id"])
+		if err != nil {
+			return nil, err
+		}
+		if legacy {
+			path = "/config/validate"
+		}
+	case "profiles.config":
+		data, _, err := c.profileDocument(ctx, path, in.Params["id"])
+		return data, err
 	case "rules.configured", "rules.create", "rules.update", "rules.delete":
 		return c.savedRules(ctx, a, path, in)
 	case "groups.delay", "providers.update-all":
@@ -315,17 +329,9 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 	case "logs.core", "logs.system":
 		path = queryPath(path, in.Params, "level", "limit")
 	case "config.save", "profiles.save":
-		var update map[string]json.RawMessage
-		if err := json.Unmarshal(in.Body, &update); err != nil {
-			return nil, invalid("expected a config update")
-		}
-		var apply string
-		if v := update["apply"]; len(v) > 0 && json.Unmarshal(v, &apply) != nil {
-			return nil, invalid("invalid apply mode")
-		}
-		if apply == "" {
-			update["apply"] = json.RawMessage(`"save"`)
-			in.Body, _ = json.Marshal(update)
+		in.Body, err = configSaveBody(in.Body)
+		if err != nil {
+			return nil, err
 		}
 	}
 	data, err := c.call(ctx, a.Method, path, in, h)
