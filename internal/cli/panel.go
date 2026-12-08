@@ -45,7 +45,13 @@ func executePanel(ctx context.Context, args []string, s Streams) error {
 	watch := flags.Bool("watch", false, "stream newline-delimited JSON until interrupted")
 	var bodyFile, inputFile, outputFile string
 	if len(a.Example) > 0 {
-		flags.StringVar(&bodyFile, "body-file", "", "read the request object from a JSON file or - for stdin")
+		flags.Func("body-file", "read the request object from a JSON file or - for stdin", func(path string) error {
+			if path == "" {
+				return errors.New("body file path is empty")
+			}
+			bodyFile = path
+			return nil
+		})
 	}
 	if id == "backups.import" {
 		flags.StringVar(&inputFile, "input", "", "read binary backup from file or - for stdin")
@@ -81,6 +87,9 @@ func executePanel(ctx context.Context, args []string, s Streams) error {
 		}
 		if err != nil {
 			return err
+		}
+		if len(body) == 0 {
+			return usage("empty JSON request body")
 		}
 		opts.Body = body
 	}

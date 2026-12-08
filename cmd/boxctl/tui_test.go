@@ -300,7 +300,7 @@ func TestSetupTUIUnderPTY(t *testing.T) {
 	wait("Review   setup.initialize")
 	wait("[hidden]")
 	send("setup.initialize\r")
-	wait("configured")
+	wait(`"required": false`)
 	select {
 	case <-created:
 	default:

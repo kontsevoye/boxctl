@@ -29,8 +29,12 @@ func readInputFile(path string, limit int64, private bool) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("input must be a regular file")
 	}
-	if private && info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("password file must have owner-only permissions (0400 or 0600)")
+	if private {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		mode := info.Mode().Perm()
+		if !ok || uint64(stat.Uid) != uint64(os.Geteuid()) || (mode != 0400 && mode != 0600) { // #nosec G115 -- effective uid from the OS.
+			return nil, errors.New("password file must belong to the current user and have mode 0400 or 0600")
+		}
 	}
 	return readLimited(f, limit)
 }

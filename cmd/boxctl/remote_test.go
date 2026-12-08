@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/kontsevoye/boxctl/internal/app"
+	"github.com/kontsevoye/boxctl/internal/panelclient"
 	"github.com/kontsevoye/boxctl/internal/rulelist"
 	"github.com/kontsevoye/boxctl/internal/web"
 )
@@ -31,10 +33,7 @@ func TestPanelProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := "private-fixture-password"
-	if err = cred.SetPassword(password); err != nil {
-		t.Fatal(err)
-	}
-	handler, err := web.NewHandler(web.Config{CookieSecure: true}, web.Services{Credentials: cred, SessionSecrets: cred, RuleLists: app.RuleListService{Store: &rulelist.Store{Directory: t.TempDir()}}})
+	handler, err := web.NewHandler(web.Config{CookieSecure: true}, web.Services{Credentials: cred, AdminSetup: cred, Passkeys: cred, SessionSecrets: cred, RuleLists: app.RuleListService{Store: &rulelist.Store{Directory: t.TempDir()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +86,69 @@ func TestPanelProcess(t *testing.T) {
 		return output.Bytes()
 	}
 	invoke(2, "", "panel", "backups.export", "--output", "")
+	if got := invoke(0, "", "panel", "setup.status"); !bytes.Contains(got, []byte(`"required":true`)) {
+		t.Fatal("fresh manager did not require setup")
+	}
+	invoke(2, "", "panel", "setup.initialize")
+	bodyFile := filepath.Join(root, "setup-body")
+	pwBody, _ := json.Marshal(map[string]string{"password": password})
+	if err = os.WriteFile(bodyFile, pwBody, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(bodyFile, 0644); err != nil {
+		t.Fatal(err)
+	}
+	invoke(1, "", "panel", "setup.initialize", "--body-file", bodyFile, "--confirm")
+	if err = os.Chmod(pw, 0400); err != nil {
+		t.Fatal(err)
+	}
+	if got := invoke(0, "", "panel", "setup.initialize", "--confirm"); strings.TrimSpace(string(got)) != `{"required":false}` {
+		t.Fatal("protected-file bootstrap failed")
+	}
+	invoke(1, string(pwBody), "panel", "setup.initialize", "--body-file", "-", "--confirm")
+	if err = os.Chmod(pw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	invoke(0, "", "panel", "auth", "session", "--json")
+	keyID := []byte{1, 2, 3}
+	id := base64.RawURLEncoding.EncodeToString(keyID)
+	err = cred.UpdatePasskeys(t.Context(), func(st *web.PasskeyState, _ web.Credential) error {
+		st.UserHandle = make([]byte, 32)
+		key := web.StoredPasskey{Name: "test-device"}
+		key.Credential.ID = keyID
+		st.Passkeys = append(st.Passkeys, key)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := invoke(0, "", "panel", "passkeys.list"); !bytes.Contains(got, []byte(id)) {
+		t.Fatal("provisioned passkey missing")
+	}
+	invoke(2, "", "panel", "passkeys.delete", "--id", id)
+	invoke(1, "", "panel", "passkeys.delete", "--body-file", bodyFile, "--confirm")
+
+	// Keep the real login session and change the credential file before
+	// deletion. The API requires a fresh proof independent of the cookie.
+	session, err := panelclient.FromEnv(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(pw, []byte("different-test-password"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = session.Run(t.Context(), "passkeys.delete", panelclient.Input{Confirm: true, Params: map[string]string{"id": id}})
+	var denied *panelclient.HTTPError
+	if !errors.As(err, &denied) || denied.Status != 403 || denied.Code != "invalid_password" {
+		t.Fatal("expected fresh passkey password verification")
+	}
+	if err = os.WriteFile(pw, []byte(password), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(0, "", "panel", "passkeys.delete", "--id", id, "--confirm")
+	if got := invoke(0, "", "panel", "passkeys.list"); bytes.Contains(got, []byte(id)) {
+		t.Fatal("passkey still present after delete")
+	}
 	raw := invoke(0, `{"name":"office","format":"text","content":"example.org"}`, "remote", "rule-lists", "create", "--body-file", "-")
 	var doc web.RuleListDocument
 	if err = json.Unmarshal(raw, &doc); err != nil || doc.Revision == "" {
