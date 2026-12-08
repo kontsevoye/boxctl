@@ -13,10 +13,7 @@ import (
 )
 
 func (c *Client) observe(ctx context.Context, a Action, in Input) (json.RawMessage, error) {
-	count := 2
-	if a.ID == "connections.current" {
-		count = 1
-	}
+	count := 1
 	if v := in.Params["samples"]; v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 240 {
@@ -47,7 +44,7 @@ func (c *Client) Watch(ctx context.Context, id string, in Input, emit func(json.
 	if !ok || !a.Stream {
 		return invalid("action %q cannot stream", id)
 	}
-	if err := validate(a, in); err != nil {
+	if err := a.Validate(in); err != nil {
 		return err
 	}
 	path := a.Path + "/stream"
@@ -86,6 +83,21 @@ func (c *Client) Watch(ctx context.Context, id string, in Input, emit func(json.
 					raw, err = connectionView(id, in.Params, raw)
 					if err != nil {
 						return err
+					}
+				}
+				if event == "log" && in.Params["component"] != "" {
+					var entry record
+					if err := json.Unmarshal(raw, &entry); err != nil {
+						return err
+					}
+					component := entry.str("component")
+					if component == "" {
+						component = "system"
+					}
+					if !strings.EqualFold(component, in.Params["component"]) {
+						name = ""
+						data.Reset()
+						continue
 					}
 				}
 				if event != "log" || match(string(raw)) {

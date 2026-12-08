@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"github.com/kontsevoye/boxctl/internal/cli"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,5 +28,20 @@ func TestManagerExecutablePathRequiresRegularExecutable(t *testing.T) {
 	os.Args = []string{symlink}
 	if _, err := managerExecutablePath(); err == nil {
 		t.Fatal("managerExecutablePath accepted a symlink")
+	}
+}
+
+func TestRegisteredCommandOwnsOnlyItsSubtree(t *testing.T) {
+	const name = "test-extension"
+	t.Cleanup(func() { delete(commands, name) })
+	sentinel := errors.New("extension called")
+	registerCommand(name, func(_ context.Context, args []string) error {
+		if len(args) != 1 || args[0] != "nested" {
+			t.Fatal("incorrect argument dispatch")
+		}
+		return sentinel
+	})
+	if err := execute(t.Context(), []string{name, "nested"}, cli.Streams{}, nil); !errors.Is(err, sentinel) {
+		t.Fatalf("extension result %v", err)
 	}
 }
