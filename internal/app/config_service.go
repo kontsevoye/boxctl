@@ -347,7 +347,7 @@ func (service *ConfigService) SaveProfileConfig(ctx context.Context, id string, 
 	}
 	// A restart callback can report that a restart was attempted even when it
 	// failed. Only a native reload can report an applied config with an error.
-	if err != nil && !(apply == configApplyReload && applied) {
+	if err != nil && (apply != configApplyReload || !applied) {
 		return web.ConfigSaveResult{}, fmt.Errorf("configuration was saved but %s failed: %w", apply, err)
 	}
 	info, _ := os.Stat(entry.Path)
