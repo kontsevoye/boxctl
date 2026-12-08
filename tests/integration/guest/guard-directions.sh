@@ -138,10 +138,11 @@ printf '\022\064\205' | cmp - "$out/dns6.header"
 ip netns exec bgr-client socat -u 'UDP6-RECV:18780,bind=[fd41:1::2]' "OPEN:$out/ntp6.rx,creat,append" &
 pids="$pids $!"
 sleep 1
-for mode in '\044' '\043'; do
-	if ! { printf '%b' "$mode"; dd if=/dev/zero bs=47 count=1 2>/dev/null; } | socat -u - 'UDP6:[fd41:1::2]:18780,bind=[fd41:1::1]:123,reuseaddr'; then
-		[ "$mode" = '\043' ] || exit 1
-	fi
+for mode in server client; do
+	case "$mode" in server) byte='\044'; expected=sent ;; client) byte='\043'; expected=denied ;; esac
+	{ printf '%b' "$byte"; dd if=/dev/zero bs=47 count=1 2>/dev/null; } |
+		/mnt/integration-input/flowpeer '[fd41:1::1]:123' '[fd41:1::2]:18780' --send-stdin >"$out/ntp6-$mode.result"
+	grep -qx "$expected" "$out/ntp6-$mode.result"
 done
 sleep 1
 [ "$(wc -c <"$out/ntp6.rx")" -eq 48 ]

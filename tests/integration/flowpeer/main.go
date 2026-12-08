@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -15,7 +16,7 @@ import (
 
 func main() {
 	if len(os.Args) != 4 {
-		log.Fatal("usage: flowpeer local peer payload")
+		log.Fatal("usage: flowpeer local peer payload|--send-stdin")
 	}
 	local, err := net.ResolveUDPAddr("udp", os.Args[1])
 	if err != nil {
@@ -30,6 +31,20 @@ func main() {
 		log.Fatal(err)
 	}
 	defer socket.Close()
+	if os.Args[3] == "--send-stdin" {
+		payload, err := io.ReadAll(io.LimitReader(os.Stdin, 512))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if _, err := socket.WriteToUDP(payload, peer); errors.Is(err, syscall.EPERM) {
+			fmt.Println("denied")
+		} else if err != nil {
+			log.Fatal(err)
+		} else {
+			fmt.Println("sent")
+		}
+		return
+	}
 	go func() {
 		payload := []byte(os.Args[3] + "\n")
 		ticker := time.NewTicker(200 * time.Millisecond)
