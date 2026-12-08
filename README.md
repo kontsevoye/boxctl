@@ -29,6 +29,8 @@ Actual boxctl interface with demo data. English · 30 seconds.
 
 </details>
 
+Operate a remote router from macOS or Linux using the [CLI setup and action matrix](docs/cli-parity.md) or the [interactive terminal panel](docs/tui.md).
+
 ## Features
 
 - built-in English and Russian web interface with password and passkey authentication;

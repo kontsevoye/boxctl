@@ -152,6 +152,8 @@ func Execute(ctx context.Context, args []string, streams Streams, actions Action
 		}
 		_, err := fmt.Fprintf(streams.Out, "boxctl %s (commit %s, built %s)\n", buildinfo.Version, buildinfo.Commit, buildinfo.Date)
 		return err
+	case "panel", "remote":
+		return executePanel(ctx, args[1:], streams)
 	case "integration":
 		if len(args) != 2 || args[1] != "--json" {
 			return usage("integration requires --json")
@@ -396,6 +398,10 @@ Usage:
   boxctl self-update check [--repo OWNER/REPO] [--root PATH]
   boxctl self-update install [--repo OWNER/REPO] [--file PATH] [--sha256 HEX] [--no-restart|--full-restart] [--root PATH]
   boxctl self-update rollback [--no-restart|--full-restart] [--root PATH]
+  boxctl panel actions [--json]
+  boxctl panel GROUP ACTION [--help] [--json] [--body-file FILE|-] [--confirm]
+  boxctl tui
+  boxctl mcp stdio
   boxctl version [--json]
 `)
 }
