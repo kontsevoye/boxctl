@@ -178,6 +178,12 @@ func (*coreFixture) StreamConnections(context.Context) (<-chan web.ConnectionStr
 func TestGroupSelectionAndObservedClosures(t *testing.T) {
 	c := protected(t, web.Services{Core: &coreFixture{selected: "East"}})
 	run(t, c, "groups.select", pc.Input{Body: json.RawMessage(`{"group":"Office","proxy":"West"}`)})
+	summary := run(t, c, "connections.summary", pc.Input{})
+	var counts struct{ Active, Closed int }
+	requireOK(t, json.Unmarshal(summary, &counts))
+	if counts.Active != 2 || counts.Closed != 1 {
+		t.Fatal("incorrect connection summary")
+	}
 	options := run(t, c, "proxies.get", pc.Input{Params: map[string]string{"name": "West"}})
 	if !strings.Contains(string(options), `"selected":true`) {
 		t.Fatal("selected option missing")

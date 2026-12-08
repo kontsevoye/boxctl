@@ -81,9 +81,10 @@ func project(id string, p map[string]string, data json.RawMessage) (json.RawMess
 		return json.Marshal(out)
 	case "connections.reset-router", "config.validate", "profiles.validate", "diagnostics.doctor", "diagnostics.firewall":
 		var r struct {
-			Status    string
-			Valid, OK bool
-			Checks    []struct{ OK bool }
+			Status string
+			Valid  bool
+			OK     *bool
+			Checks []struct{ OK bool }
 		}
 		if err := json.Unmarshal(data, &r); err != nil {
 			return nil, err
@@ -94,10 +95,13 @@ func project(id string, p map[string]string, data json.RawMessage) (json.RawMess
 				return data, fmt.Errorf("router connection reset status %q", r.Status)
 			}
 		case "diagnostics.firewall":
-			if !r.OK {
+			if r.OK == nil || !*r.OK {
 				return data, errors.New("firewall diagnostics reported a failure")
 			}
 		case "diagnostics.doctor":
+			if r.OK != nil && !*r.OK {
+				return data, errors.New("doctor reported failed checks")
+			}
 			for _, check := range r.Checks {
 				if !check.OK {
 					return data, errors.New("doctor reported failed checks")
@@ -167,6 +171,15 @@ func connectionView(id string, p map[string]string, data json.RawMessage) (json.
 	}
 	if snap.Active == nil {
 		return nil, errors.New("invalid connection snapshot: missing active array")
+	}
+	if id == "connections.summary" {
+		var summary record
+		if err := json.Unmarshal(data, &summary); err != nil {
+			return nil, err
+		}
+		summary["active"], _ = json.Marshal(len(snap.Active))
+		summary["closed"], _ = json.Marshal(len(snap.Closed))
+		return json.Marshal(summary)
 	}
 	rows := []record{}
 	seen := map[string]bool{}

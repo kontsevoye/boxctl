@@ -293,7 +293,7 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 		return c.savedRules(ctx, a, path, in)
 	case "groups.delay", "providers.update-all":
 		return c.batch(ctx, a, in)
-	case "connections.all", "connections.current", "connections.closed":
+	case "connections.summary", "connections.all", "connections.current", "connections.closed":
 		return c.observe(ctx, a, in)
 	}
 	h := make(http.Header)
