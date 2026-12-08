@@ -13,6 +13,25 @@ import (
 	"github.com/kontsevoye/boxctl/internal/cli"
 )
 
+// Optional command entry points register in their own files in this package.
+var commands = map[string]func(context.Context, []string) error{}
+
+func registerCommand(name string, run func(context.Context, []string) error) {
+	if _, exists := commands[name]; exists {
+		panic("duplicate boxctl command: " + name)
+	}
+	commands[name] = run
+}
+
+func execute(ctx context.Context, args []string, streams cli.Streams, actions cli.Actions) error {
+	if len(args) > 0 {
+		if run, ok := commands[args[0]]; ok {
+			return run(ctx, args[1:])
+		}
+	}
+	return cli.Execute(ctx, args, streams, actions)
+}
+
 func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
@@ -23,7 +42,7 @@ func main() {
 		Out: os.Stdout,
 		Err: os.Stderr,
 	})
-	err := cli.Execute(ctx, os.Args[1:], cli.Streams{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}, actions)
+	err := execute(ctx, os.Args[1:], cli.Streams{In: os.Stdin, Out: os.Stdout, Err: os.Stderr}, actions)
 	if err == nil {
 		return
 	}
