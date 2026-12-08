@@ -322,6 +322,7 @@ func TestRouterResetReportUnderPTY(t *testing.T) {
 	for _, test := range []struct{ status, core, conntrack, offload string }{
 		{"complete", "closed", "flushed", "retired"},
 		{"complete", "closed", "flushed", "none"},
+		{"complete", "closed", "flushed", "failed"}, // contradictory panel report
 		{"partial", "unavailable", "flushed", "retired"},
 		{"failed", "failed", "failed", "failed"},
 	} {
@@ -344,7 +345,8 @@ func TestRouterResetReportUnderPTY(t *testing.T) {
 			wait("Review   connections.reset-router")
 			send("connections.reset-router\r")
 			title := "Result"
-			if test.status != "complete" {
+			failed := test.status != "complete" || test.offload == "failed"
+			if failed {
 				title = "Request failed"
 			}
 			wait(title + "   connections.reset-router")
@@ -353,7 +355,7 @@ func TestRouterResetReportUnderPTY(t *testing.T) {
 			wait(`"conntrack": "` + test.conntrack + `"`)
 			wait(`"offload": "` + test.offload + `"`)
 			// A line filter can narrow the JSON while all outcomes remain above it.
-			if test.status == "complete" {
+			if !failed {
 				send("/core\r")
 				wait("Filter: core")
 			}
