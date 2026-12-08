@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,7 +65,7 @@ func TestCatalogFormsCoverEveryAction(t *testing.T) {
 func TestFilesAndPasswordReview(t *testing.T) {
 	dir := t.TempDir()
 	bodyFile := filepath.Join(dir, "request")
-	if err := os.WriteFile(bodyFile, []byte(`{"id":"device-1","password":"private-value"}`), 0600); err != nil {
+	if err := os.WriteFile(bodyFile, []byte(`{"id":"device-1","pAsSwOrD":"private-value"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := panelclient.Lookup("passkeys.delete")
@@ -178,5 +179,39 @@ func TestWatchReceivesEventsAndCancels(t *testing.T) {
 	}
 	if m.live || !strings.Contains(m.content, "guard active") {
 		t.Fatal("paused screen lost snapshot")
+	}
+}
+
+func TestSessionRevocationOutcomes(t *testing.T) {
+	for _, test := range []struct {
+		id    string
+		reply response
+		ended bool
+	}{
+		{"backups.import", response{text: `{"sessionsRevoked":true}`}, true},
+		{"backups.import", response{err: &panelclient.HTTPError{Status: 500, Code: "session_revocation_failed", Message: "Backup was restored"}}, true},
+		{"backups.import", response{err: &panelclient.HTTPError{Status: 422, Code: "invalid_backup"}}, false},
+		{"passkeys.delete", response{err: &panelclient.HTTPError{Status: 403, Code: "invalid_password"}}, false},
+		{"service.start", response{err: &panelclient.HTTPError{Status: 403, Code: "csrf_failed"}}, false},
+		{"dashboard.get", response{err: io.ErrUnexpectedEOF}, false},
+	} {
+		m := newModel(t.Context(), stubClient{}, panelclient.Actions())
+		m.action, _ = panelclient.Lookup(test.id)
+		m.screen = result
+		m.receive(test.reply)
+		if m.sessionEnded != test.ended {
+			t.Fatalf("%s (%v): ended=%t", test.id, test.reply.err, m.sessionEnded)
+		}
+		if test.ended {
+			if len(m.actions) != 3 || m.status.ID != "setup.status" {
+				t.Fatal("protected actions still reachable")
+			}
+			if test.reply.err != nil && !strings.Contains(m.content, test.reply.err.Error()) {
+				t.Fatal("lost restore error")
+			}
+			if test.reply.text != "" && !strings.Contains(m.content, test.reply.text) {
+				t.Fatal("lost restore result")
+			}
+		}
 	}
 }

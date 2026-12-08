@@ -26,11 +26,12 @@ const (
 )
 
 type field struct {
-	kind     fieldKind
-	name     string
-	required bool
-	example  json.RawMessage
-	input    textinput.Model
+	kind       fieldKind
+	name       string
+	required   bool
+	example    json.RawMessage
+	input      textinput.Model
+	pasteError string
 }
 
 func editor(width int, hint string) textinput.Model {
@@ -59,10 +60,10 @@ func fieldsFor(a panelclient.Action, width int) []field {
 	var fields []field
 	add := func(kind fieldKind, name, hint string, required bool, example json.RawMessage) {
 		e := editor(width-len(name)-3, hint)
-		if strings.EqualFold(name, "password") || (kind == rawBody && bytes.Contains(a.Example, []byte(`"password"`))) {
+		if secretProperty(name) || (kind == rawBody && acceptsSecrets(a.ID)) {
 			e.EchoMode = textinput.EchoPassword
 		}
-		fields = append(fields, field{kind, name, required, example, e})
+		fields = append(fields, field{kind: kind, name: name, required: required, example: example, input: e})
 	}
 	for _, name := range a.Params {
 		needed := slices.Contains(a.Required, name)
@@ -118,6 +119,9 @@ func collect(fields []field) (request, error) {
 	props := make(map[string]json.RawMessage)
 	var raw string
 	for _, f := range fields {
+		if f.pasteError != "" {
+			return r, fmt.Errorf("%s: %s", f.name, f.pasteError)
+		}
 		v := f.input.Value()
 		if strings.TrimSpace(v) == "" {
 			if f.required {
@@ -218,16 +222,42 @@ func pretty(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// The review screen can contain credentials even when the operator uses the
-// raw-body editor or a JSON file instead of the generated password field.
+const pasteWarning = "Multiline or tabbed paste rejected. Clear with Ctrl+U, then use Full JSON body with @file."
+
+func acceptsSecrets(id string) bool {
+	switch id {
+	case "setup.initialize", "passkeys.delete", "profiles.create", "profiles.update", "subscriptions.create", "subscriptions.update":
+		return true
+	}
+	return false
+}
+
+// Match the API's case-insensitive JSON field decoding. Headers are write-only
+// as a whole, including custom header names.
+func secretProperty(key string) bool {
+	for _, sensitive := range []string{"password", "sourceUrl", "shareLinks", "headers"} {
+		if strings.EqualFold(key, sensitive) {
+			return true
+		}
+	}
+	return false
+}
+
 func reviewBody(raw json.RawMessage) string {
 	var props map[string]json.RawMessage
-	if json.Unmarshal(raw, &props) == nil {
-		if _, ok := props["password"]; ok {
-			props["password"] = json.RawMessage(`"[hidden]"`)
-			data, _ := json.Marshal(props)
-			return pretty(data)
+	if json.Unmarshal(raw, &props) != nil {
+		return pretty(raw)
+	}
+	changed := false
+	for key := range props {
+		if secretProperty(key) {
+			props[key] = json.RawMessage(`"[hidden]"`)
+			changed = true
 		}
+	}
+	if changed {
+		data, _ := json.Marshal(props)
+		return pretty(data)
 	}
 	return pretty(raw)
 }

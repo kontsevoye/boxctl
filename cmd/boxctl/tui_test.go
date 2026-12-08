@@ -187,7 +187,7 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 	}
 }
 
-func panelTerminal(t *testing.T, origin, password string) (wait func(string), send func(string), quit func()) {
+func panelTerminal(t *testing.T, origin, password string, hidden ...string) (wait func(string), send func(string), quit func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 
@@ -217,6 +217,11 @@ func panelTerminal(t *testing.T, origin, password string) (wait func(string), se
 		var screen string
 		for time.Now().Before(deadline) {
 			screen = ansi.Strip(terminal.Render())
+			for _, secret := range hidden {
+				if strings.Contains(screen, secret) {
+					t.Fatalf("private test value displayed while waiting for %q", want)
+				}
+			}
 			if strings.Contains(screen, want) {
 				return
 			}
@@ -270,7 +275,7 @@ func TestSetupTUIUnderPTY(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	wait, send, quit := panelTerminal(t, server.URL, "")
+	wait, send, quit := panelTerminal(t, server.URL, "", "private-bootstrap")
 	wait("Status   setup.status")
 	send("a")
 	wait("Actions   3 of 3")
@@ -280,7 +285,9 @@ func TestSetupTUIUnderPTY(t *testing.T) {
 	wait("Actions   ")
 	send("/\x15setup.initialize\r\r")
 	wait("Form   setup.initialize")
-	send("private-bootstrap\x13")
+	send("\t" + `{"PaSsWoRd":"private-bootstrap"}`)
+	wait("********")
+	send("\x13")
 	wait("Review   setup.initialize")
 	wait("[hidden]")
 	send("setup.initialize\r")
