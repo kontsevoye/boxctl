@@ -30,13 +30,24 @@ func TestProbeDNSRequiresMatchingValidResponse(t *testing.T) {
 		t.Fatalf("mismatched response error = %v", err)
 	}
 
-	serverFailure := startFakeDNSResponder(t, func(query []byte) []byte {
-		response := append([]byte(nil), query...)
-		binary.BigEndian.PutUint16(response[2:4], 0x8182)
-		return response
-	})
-	if err := probeDNSWithTimeout(context.Background(), serverFailure, 500*time.Millisecond); err == nil || !strings.Contains(err.Error(), "failure response code") {
-		t.Fatalf("SERVFAIL response error = %v", err)
+	for _, tc := range []struct {
+		name  string
+		flags uint16
+		want  string
+	}{
+		{"SERVFAIL", 0x8182, "failure response code 2"},
+		{"REFUSED", 0x8185, "failure response code 5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startFakeDNSResponder(t, func(query []byte) []byte {
+				response := append([]byte(nil), query...)
+				binary.BigEndian.PutUint16(response[2:4], tc.flags)
+				return response
+			})
+			if err := probeDNSWithTimeout(context.Background(), server, 500*time.Millisecond); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("response error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 
 	unrelated := startFakeDNSResponder(t, func([]byte) []byte { return []byte("ACK") })

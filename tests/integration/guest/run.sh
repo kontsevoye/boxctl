@@ -110,7 +110,7 @@ ip -4 address show dev br-lan | grep -q 'inet 192\.168\.111\.1/24' || die 'LAN b
 
 note 'starting hermetic DNS upstream'
 dnsmasq --no-daemon --conf-file=/dev/null --port=5353 \
-	--listen-address=192.168.112.15 --bind-interfaces --no-resolv --no-hosts \
+	--listen-address=192.168.112.15 --bind-interfaces --no-resolv --no-hosts --local=/invalid/ \
 	--address=/#/9.9.9.9 --log-queries=extra \
 	--pid-file=/tmp/boxctl-integration-dns.pid \
 	>"${output}/dns-upstream.log" 2>&1 &
@@ -359,6 +359,8 @@ assert_dns_upstream() {
 	kill -0 "$fixture_dns_pid" 2>/dev/null || die "$dns_label hermetic DNS upstream exited"
 	nslookup -type=a "${dns_label}.boxctl.integration" 127.0.0.1 >"${output}/dns-${dns_label}.txt" 2>&1 || die "$dns_label DNS query failed"
 	grep -Fq '9.9.9.9' "${output}/dns-${dns_label}.txt" || die "$dns_label DNS response did not traverse the explicit upstream"
+	sh "$input/guest/assert-readiness-dns.sh" "$dns_label" "${output}/dns-upstream.log" >"${output}/dns-readiness-${dns_label}.txt" ||
+		die "$dns_label TXT readiness path failed"
 }
 
 assert_dns_restored() {

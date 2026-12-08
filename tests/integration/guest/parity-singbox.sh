@@ -209,6 +209,8 @@ assert_runtime_contract() {
 	[ "$(uci -q get 'dhcp.@dnsmasq[0].cachesize')" = 0 ] || die "$phase dnsmasq cache is not disabled"
 	[ "$(uci -q get 'dhcp.@dnsmasq[0].noresolv')" = 1 ] || die "$phase dnsmasq resolver ownership is absent"
 	[ "$(uci -q get 'dhcp.@dnsmasq[0].server')" = '127.0.0.1#7874' ] || die "$phase dnsmasq upstream differs from sing-box"
+	sh "$input/guest/assert-readiness-dns.sh" "$phase" "${output}/dns-origin.log" >"${output}/dns-readiness-${phase}.txt" ||
+		die "$phase TXT readiness path failed"
 	cp "$root/.boxctl/active-gateway.json" "${output}/active-gateway-${phase}.json"
 	jq -e '
 		.version == 1 and .engine == "sing-box" and
@@ -536,7 +538,7 @@ ip netns exec "$proxy_namespace" netstat -lnt | grep -Eq '10\.254\.0\.2:1081[[:s
 
 note 'starting hermetic DNS, rule-set, and TLS profile origins'
 dnsmasq --no-daemon --conf-file=/dev/null --port=5353 \
-	--listen-address=192.168.112.15 --bind-interfaces --no-resolv --no-hosts \
+	--listen-address=192.168.112.15 --bind-interfaces --no-resolv --no-hosts --local=/invalid/ \
 	--address=/fake.parity.integration/9.9.9.10 --address=/real.parity.integration/9.9.9.11 \
 	--address=/local-rule.parity.integration/9.9.9.12 --address=/remote-rule.parity.integration/9.9.9.13 \
 	--address=/remote-profile.parity.integration/9.9.9.15 --address=/#/9.9.9.9 \

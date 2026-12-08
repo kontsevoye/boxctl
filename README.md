@@ -150,9 +150,13 @@ general recursive resolution; scoped or synthetic `hosts`, `mdns`, `fakeip`,
 or MagicDNS-only servers may be used only as auxiliary rule targets. For
 example, a literal upstream uses
 `{"dns":{"servers":[{"type":"udp","tag":"upstream","server":"1.1.1.1"}],"final":"upstream"}}`.
-After applying the dnsmasq/firewall generation, boxctl performs a fresh query
-below the reserved `.invalid` TLD and rolls the whole activation back on DNS
-failure; `SERVFAIL` and `REFUSED` do not count as readiness.
+After applying the dnsmasq/firewall settings, boxctl sends a fresh TXT query
+under `.invalid` to the core's DNS listener. A matching `NXDOMAIN` or
+`NOERROR` response passes readiness. An upstream can resolve ordinary domains
+and still refuse TXT queries or block the reserved suffix by policy. If the
+core returns `REFUSED` or `SERVFAIL`, readiness fails and activation rolls
+back. A resolver that serves `.invalid` locally can return `NXDOMAIN`
+without forwarding the probe.
 
 ### Remote rule-set conversion
 
