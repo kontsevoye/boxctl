@@ -349,3 +349,68 @@ func TestBlankApplyCannotRestartActiveProfile(t *testing.T) {
 		restarts, reloads = 0, 0
 	}
 }
+
+func TestProtectedFilePathsStayLocal(t *testing.T) {
+	const canary = "private-path-canary"
+	path := filepath.Join(t.TempDir(), canary)
+	t.Setenv("BOXCTL_PASSWORD_FILE", path)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("attempted network access with missing credential")
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("BOXCTL_URL", server.URL)
+	c, err := pc.New(server.URL)
+	requireOK(t, err)
+	check := func(err error) {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), "does not exist") {
+			t.Fatal("expected a path-free missing file diagnostic")
+		}
+	}
+	_, err = pc.FromEnv(t.Context())
+	check(err)
+	for _, id := range []string{"setup.initialize", "passkeys.delete"} {
+		a, _ := pc.Lookup(id)
+		_, err = a.ReadBodyFile(path, 8192)
+		check(err)
+		in := pc.Input{Confirm: true}
+		if id == "passkeys.delete" {
+			in.Params = map[string]string{"id": "AQ"}
+		}
+		_, err = c.Run(t.Context(), id, in)
+		check(err)
+	}
+}
+
+func TestProtectedFileOriginBinding(t *testing.T) {
+	posts := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		if r.Method == "DELETE" {
+			w.WriteHeader(204)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"required":false}}`))
+	}))
+	t.Cleanup(server.Close)
+	cert := filepath.Join(t.TempDir(), "ca.pem")
+	requireOK(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
+	t.Setenv("BOXCTL_CA_FILE", cert)
+	path := filepath.Join(t.TempDir(), "password")
+	requireOK(t, os.WriteFile(path, []byte("fixture-password"), 0600))
+	t.Setenv("BOXCTL_PASSWORD_FILE", path)
+	t.Setenv("BOXCTL_URL", strings.Replace(server.URL, "https://", "HTTPS://", 1)+"/")
+	c, err := pc.New(server.URL)
+	requireOK(t, err)
+	for _, id := range []string{"setup.initialize", "passkeys.delete"} {
+		in := pc.Input{Confirm: true}
+		if id == "passkeys.delete" {
+			in.Params = map[string]string{"id": "AQ"}
+		}
+		run(t, c, id, in)
+	}
+	t.Setenv("BOXCTL_URL", "https://other.invalid")
+	if _, err := c.Run(t.Context(), "setup.initialize", pc.Input{Confirm: true}); err == nil || posts != 2 {
+		t.Fatal("credential was not restricted to its configured origin")
+	}
+}

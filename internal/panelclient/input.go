@@ -15,7 +15,24 @@ func (a Action) ReadBodyFile(path string, limit int64) ([]byte, error) {
 	private := a.ID == "setup.initialize" || a.ID == "passkeys.delete"
 	return readInputFile(path, limit, private)
 }
+
 func readInputFile(path string, limit int64, private bool) ([]byte, error) {
+	data, err := readRegularInput(path, limit, private)
+	var pathErr *os.PathError
+	if private && errors.As(err, &pathErr) {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, errors.New("password file does not exist")
+		case errors.Is(err, os.ErrPermission):
+			return nil, errors.New("permission denied reading password file")
+		default:
+			return nil, errors.New("cannot read password file")
+		}
+	}
+	return data, err
+}
+
+func readRegularInput(path string, limit int64, private bool) ([]byte, error) {
 	// Nonblocking open permits checking the opened descriptor even for a FIFO.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 G703 -- caller-selected local input; validate the opened descriptor.
 	if err != nil {

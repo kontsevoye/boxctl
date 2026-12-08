@@ -51,7 +51,8 @@ func credentialError(err error) error {
 
 func (c *Client) credentialAction(ctx context.Context, a Action, in Input) (json.RawMessage, error) {
 	if len(in.Body) == 0 {
-		if c.origin != strings.TrimRight(os.Getenv("BOXCTL_URL"), "/") {
+		origin, err := panelOrigin(os.Getenv("BOXCTL_URL"))
+		if err != nil || c.origin != origin {
 			return nil, errors.New("credential file belongs to the configured BOXCTL_URL")
 		}
 		pw, err := configuredPassword()
