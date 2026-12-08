@@ -160,7 +160,10 @@ boxctl panel backups import --input ./router-backup.bin --confirm
   `core`, `conntrack` and `offload`. Offload reports `retired`, `none` or `failed`.
   Exit 0 requires `complete`, `closed`, `flushed` and either `retired` or
   `none`. Older managers can omit offload verification. Missing, unknown or
-  contradictory outcomes retain the original JSON and return exit 1. The
+  contradictory outcomes retain the original JSON and return exit 1. Each of
+  the four lowercase keys must occur exactly once with a string value. Duplicate
+  keys and case aliases make the affected outcome ambiguous. Additional fields
+  are accepted. The
   client issues one confirmed request. Inspect the result before retrying.
 * WebAuthn sign-in and enrollment require the operator's authenticator at the
   panel origin. `auth.passkey` and `passkeys.register` return the browser URL
