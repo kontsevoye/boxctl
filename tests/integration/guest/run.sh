@@ -814,7 +814,7 @@ if [ -x "$input/legacy-boxctl" ]; then
 	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'legacy rollback not healthy'
 	[ ! -e "$root/.boxctl/capture-guard.json" ] && [ ! -e /etc/nftables.d/88-boxctl-capture-guard.nft ] || die 'unmanaged guard artifact after rollback'
 	nft list table inet fw4 >"$output/installer-rollback-fw4.nft"
-	if nft list table inet boxctl_capture_guard >/dev/null 2>&1 || grep -q boxctl_guard_ "$output/installer-rollback-fw4.nft"; then die 'unmanaged kernel guard after rollback'; fi
+	if nft list table inet boxctl_capture_guard >/dev/null 2>&1 || nft list table inet boxctl_capture_replies >/dev/null 2>&1 || grep -q boxctl_guard_ "$output/installer-rollback-fw4.nft"; then die 'unmanaged kernel guard after rollback'; fi
 	mkdir -p "$output/installer-rollback-traffic"
 	"$input/guest/traffic.sh" "$output/installer-rollback-traffic" "$manager_pid" "$core_pid" || die 'failed transfer on restored legacy dataplane'
 	/etc/init.d/boxctl stop

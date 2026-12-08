@@ -247,7 +247,7 @@ LEGACY_GATEWAY_RUNNING=0
 if [ "$WAS_RUNNING" = 1 ] && [ -f "$ROOT/.boxctl/active-gateway.json" ]; then
 	LEGACY_GATEWAY_RUNNING=1
 fi
-if [ ! -e "$GUARD_SNAPSHOT" ] && [ ! -e "$GUARD_FRAGMENT" ] && ! nft list table inet boxctl_capture_guard >/dev/null 2>&1; then
+if [ ! -e "$GUARD_SNAPSHOT" ] && [ ! -e "$GUARD_FRAGMENT" ] && ! nft list table inet boxctl_capture_guard >/dev/null 2>&1 && ! nft list table inet boxctl_capture_replies >/dev/null 2>&1; then
 	RELEASE_CANDIDATE_GUARD=1
 	cp "$SOURCE_BINARY" "$BACKUP_DIR/candidate"
 	chmod 700 "$BACKUP_DIR/candidate"
@@ -270,7 +270,7 @@ cleanup_backup() {
 
 release_candidate_guard() {
 	[ "$RELEASE_CANDIDATE_GUARD" = 1 ] || return 0
-	if [ -e "$GUARD_SNAPSHOT" ] || [ -e "$GUARD_FRAGMENT" ] || nft list table inet boxctl_capture_guard >/dev/null 2>&1; then
+	if [ -e "$GUARD_SNAPSHOT" ] || [ -e "$GUARD_FRAGMENT" ] || nft list table inet boxctl_capture_guard >/dev/null 2>&1 || nft list table inet boxctl_capture_replies >/dev/null 2>&1; then
 		if [ "$LEGACY_GATEWAY_RUNNING" = 1 ]; then
 			attempts=$SERVICE_TRANSITION_TIMEOUT
 			until [ -s "$ROOT/.boxctl/active-gateway.json" ] && BOXCTL_ROOT="$ROOT" "$BACKUP_DIR/candidate" fw diagnose >/dev/null 2>&1; do

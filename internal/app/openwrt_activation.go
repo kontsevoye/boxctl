@@ -437,15 +437,18 @@ func (activation *OpenWrtActivation) buildPlanAndState(ctx context.Context, prep
 	var discovered openwrt.InterfaceDiscovery
 	needsLAN := settings.InterfaceMode == "explicit" && len(settings.Included) == 0 && settings.AutoDetectLAN
 	needsWAN := settings.InterfaceMode == "exclude" && settings.AutoDetectWAN
-	if needsLAN || needsWAN {
+	if needsLAN || needsWAN || settings.InterfaceMode == "exclude" {
 		discovered, err = activation.gateway.Detect(ctx)
-		if err != nil {
+		if err != nil && (needsLAN || needsWAN) {
 			return openwrt.GatewayPlan{}, activeGatewayState{}, err
 		}
 	}
 	plan, err := settings.GatewayPlan(prepared.Capture, discovered)
 	if err != nil {
 		return openwrt.GatewayPlan{}, activeGatewayState{}, err
+	}
+	if settings.InterfaceMode == "exclude" {
+		plan.GuardLANInterfaces = discovered.LANInterfaces
 	}
 	active := activeGatewayState{
 		Version: activeGatewayStateVersion, Engine: prepared.Engine,
@@ -475,12 +478,16 @@ func (activation *OpenWrtActivation) ActivePrepared(ctx context.Context) (engine
 
 func (activation *OpenWrtActivation) refreshActiveGatewayPlan(ctx context.Context, active activeGatewayState) (openwrt.GatewayPlan, error) {
 	plan := active.Plan
-	if !active.AutoDetectLAN && !active.AutoDetectWAN {
+	exclude := len(plan.IncludeInterfaces) == 0
+	if !active.AutoDetectLAN && !active.AutoDetectWAN && !exclude {
 		return plan, openwrt.Validate(plan)
 	}
 	discovered, err := activation.gateway.Detect(ctx)
-	if err != nil {
+	if err != nil && (active.AutoDetectLAN || active.AutoDetectWAN) {
 		return openwrt.GatewayPlan{}, err
+	}
+	if exclude {
+		plan.GuardLANInterfaces = discovered.LANInterfaces
 	}
 	if active.AutoDetectLAN {
 		plan.IncludeInterfaces = append([]string(nil), discovered.LANInterfaces...)

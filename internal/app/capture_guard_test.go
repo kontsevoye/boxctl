@@ -34,7 +34,7 @@ func TestCaptureGuardPersistsUnionThroughRejectedFlowtable(t *testing.T) {
 	activation.guard = &captureGuard{file: filepath.Join(t.TempDir(), "boot.nft"), owner: "fixture",
 		runner: captureGuardRunner(func(cmd openwrt.Command) (openwrt.Result, error) {
 			switch strings.Join(cmd.Args, " ") {
-			case "-j list table inet boxctl_capture_guard":
+			case "-j -t list table inet boxctl_capture_guard", "-j -t list table inet boxctl_capture_replies":
 				return openwrt.Result{ExitCode: 1, Stderr: []byte("No such file or directory")}, nil
 			case "-j -a list flowtables":
 				return openwrt.Result{Stdout: []byte(`{"nftables":[{"flowtable":{"family":"inet","table":"custom","name":"ft","handle":7}}]}`)}, nil
@@ -47,7 +47,7 @@ func TestCaptureGuardPersistsUnionThroughRejectedFlowtable(t *testing.T) {
 		if err := activation.protect(context.Background(), &second, commit); err == nil || !strings.Contains(err.Error(), "unmanaged nft flowtable") {
 			t.Fatalf("commit %t: %v", commit, err)
 		}
-		plans, err := activation.loadGuardPlans()
+		plans, err := activation.loadGuardPlans(context.Background())
 		if err != nil || len(plans) != 2 || plans[0].BlockDoT || !plans[1].BlockDoT {
 			t.Fatalf("lost transition coverage after commit=%t (plans=%d, err=%v)", commit, len(plans), err)
 		}
@@ -59,7 +59,7 @@ func TestCaptureGuardDisableRecoversAfterFragmentRemoval(t *testing.T) {
 	guard := captureGuard{file: filepath.Join(t.TempDir(), "missing"), owner: "fixture",
 		runner: captureGuardRunner(func(cmd openwrt.Command) (openwrt.Result, error) {
 			switch strings.Join(cmd.Args, " ") {
-			case "-j list table inet boxctl_capture_guard":
+			case "-j -t list table inet boxctl_capture_guard", "-j -t list table inet boxctl_capture_replies":
 				return openwrt.Result{ExitCode: 1, Stderr: []byte("No such file or directory")}, nil
 			case "-j -t list table inet fw4":
 				return openwrt.Result{Stdout: []byte(`{"nftables":[{"chain":{"table":"fw4","name":"boxctl_guard_forward","comment":"fixture"}},{"set":{"table":"fw4","name":"boxctl_guard_capture4","comment":"fixture"}}]}`)}, nil
@@ -107,7 +107,7 @@ func allowSyntheticGuard(t *testing.T, a *OpenWrtActivation) {
 	t.Helper()
 	a.guard = &captureGuard{file: filepath.Join(t.TempDir(), "boot.nft"), owner: "fixture", runner: captureGuardRunner(func(c openwrt.Command) (openwrt.Result, error) {
 		switch strings.Join(c.Args, " ") {
-		case "-j list table inet boxctl_capture_guard":
+		case "-j -t list table inet boxctl_capture_guard", "-j -t list table inet boxctl_capture_replies":
 			return openwrt.Result{ExitCode: 1, Stderr: []byte("no such file")}, nil
 		case "-j -a list flowtables", "-j -t list table inet fw4":
 			return openwrt.Result{Stdout: []byte(`{"nftables":[]}`)}, nil
@@ -146,7 +146,7 @@ func TestHotplugReplacesOnlyPreviousTopology(t *testing.T) {
 	if err != nil || !slices.Equal(applied.Plan.IncludeInterfaces, []string{"br-lan"}) || !slices.Contains(applied.Plan.ExcludeInterfaces, "eth1") {
 		t.Fatalf("hotplug active=%+v err=%v", applied.Plan, err)
 	}
-	plans, err := a.loadGuardPlans()
+	plans, err := a.loadGuardPlans(context.Background())
 	if err != nil || len(plans) != 2 || !reflect.DeepEqual(plans[0], staged) || !reflect.DeepEqual(plans[1], applied.Plan) {
 		t.Fatalf("hotplug plans=%+v err=%v", plans, err)
 	}
@@ -187,7 +187,7 @@ func TestRollbackUsesPublishedGatewayDespiteNewSavedSettings(t *testing.T) {
 	if err := a.CommitCapture(recovery); err != nil {
 		t.Fatal(err)
 	}
-	plans, err := a.loadGuardPlans()
+	plans, err := a.loadGuardPlans(context.Background())
 	if len(applied) != 2 || err != nil || len(plans) != 1 || !reflect.DeepEqual(previous.Plan, plans[0]) || !reflect.DeepEqual(applied[1], previous.Plan) {
 		t.Fatalf("rollback failed to restore exact pre-update plan: %v", err)
 	}

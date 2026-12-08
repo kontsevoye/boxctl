@@ -35,7 +35,7 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
-for command_name in qemu-system-aarch64 expect nc python3; do require_command "$command_name"; done
+for command_name in qemu-system-aarch64 expect nc python3 go; do require_command "$command_name"; done
 [ -f "$manager" ] && [ -x "$manager" ] && [ ! -L "$manager" ] || die "manager is missing or unsafe: $manager"
 [ -f "$mihomo" ] && [ -x "$mihomo" ] && [ ! -L "$mihomo" ] || die "Mihomo is missing or unsafe: $mihomo"
 [ -f "$sing_box" ] && [ -x "$sing_box" ] && [ ! -L "$sing_box" ] || die "sing-box is missing or unsafe: $sing_box"
@@ -58,6 +58,7 @@ if [ -n "$legacy_manager" ]; then
 	install -m 0700 "$legacy_manager" "$input/legacy-boxctl"
 	cp "${repo_root}/packaging/openwrt/install.sh" "$input/install.sh"
 fi
+(cd "$repo_root" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o "$input/flowpeer" ./tests/integration/flowpeer)
 install -m 0700 "$manager" "$input/boxctl"
 install -m 0700 "$mihomo" "$input/mihomo"
 install -m 0700 "$sing_box" "$input/sing-box"

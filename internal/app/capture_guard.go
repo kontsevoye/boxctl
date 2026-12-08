@@ -20,6 +20,7 @@ import (
 )
 
 const captureGuardTable = "boxctl_capture_guard"
+const serviceRepliesTable = "boxctl_capture_replies"
 const captureGuardSnapshot = ".boxctl/capture-guard.json"
 const captureGuardModeFile = "capture-guard-mode"
 const fw4GuardFile = "/etc/nftables.d/88-boxctl-capture-guard.nft"
@@ -43,8 +44,8 @@ func (guard *captureGuard) run(ctx context.Context, name string, args []string, 
 	return result.Stdout, nil
 }
 
-func (guard *captureGuard) current(ctx context.Context) (string, error) {
-	result, err := guard.runner.Run(ctx, openwrt.Command{Name: "nft", Args: []string{"-j", "list", "table", "inet", captureGuardTable}})
+func (guard *captureGuard) current(ctx context.Context, name string) (string, error) {
+	result, err := guard.runner.Run(ctx, openwrt.Command{Name: "nft", Args: []string{"-j", "-t", "list", "table", "inet", name}})
 	if err != nil {
 		return "", err
 	}
@@ -63,14 +64,14 @@ func (guard *captureGuard) current(ctx context.Context) (string, error) {
 		return "", err
 	}
 	for _, item := range listing.NFTables {
-		if table := item.Table; table != nil && table.Name == captureGuardTable && table.Family == "inet" && strings.HasPrefix(table.Comment, guard.owner+" ") {
+		if table := item.Table; table != nil && table.Name == name && table.Family == "inet" && strings.HasPrefix(table.Comment, guard.owner+" ") {
 			return table.Comment, nil
 		}
 	}
 	return "", errors.New("refusing to modify foreign capture guard table")
 }
 
-var guardObjectName = regexp.MustCompile(`^boxctl_guard_([0-9]+_)?(original|reply|forward|output|capture4|bypass4|source4|servers4)$`)
+var guardObjectName = regexp.MustCompile(`^boxctl_guard_([0-9]+_)?(original|reply|forward|output|capture4|bypass4|source4|servers4|admin4|admin6|admin_output)$`)
 
 func (guard *captureGuard) retireBootChains(ctx context.Context, release bool) error {
 	// fw4 can retain empty chains and sets across reload. List all objects
@@ -94,6 +95,9 @@ func (guard *captureGuard) retireBootChains(ctx context.Context, release bool) e
 	}
 	if err := json.Unmarshal(result.Stdout, &list); err != nil {
 		return err
+	}
+	if list.NFTables == nil {
+		return errors.New("invalid fw4 ruleset listing")
 	}
 	var flush, remove strings.Builder
 	for _, item := range list.NFTables {
@@ -127,9 +131,30 @@ func (guard *captureGuard) retireBootChains(ctx context.Context, release bool) e
 	return err
 }
 
+// This independent table retains passive TCP endpoint tuples through plan
+// replacements, fw4 reload and confirmed conntrack flush. Its fw4 copy serves
+// early boot before the manager restores the independent tables.
+func (guard *captureGuard) serviceReplies(ctx context.Context, enable bool) error {
+	current, err := guard.current(ctx, serviceRepliesTable)
+	if err != nil || (current != "") == enable {
+		return err
+	}
+	if !enable {
+		_, err = guard.run(ctx, "nft", []string{"delete", "table", "inet", serviceRepliesTable}, "")
+		return err
+	}
+	existing, err := existingServiceReplies(os.DirFS("/proc/net"))
+	if err != nil {
+		return err
+	}
+	rules := fmt.Sprintf("table inet %s {\ncomment %q\n%s}\n", serviceRepliesTable, guard.owner+" replies-v1", openwrt.RenderServiceReplies(guard.owner)) + existing
+	_, err = guard.run(ctx, "nft", []string{"-f", "-"}, rules)
+	return err
+}
+
 func (guard *captureGuard) apply(ctx context.Context, plans []openwrt.GatewayPlan) (returnErr error) {
 	defer func() { guard.applyFailed = returnErr != nil }()
-	current, err := guard.current(ctx)
+	current, err := guard.current(ctx, captureGuardTable)
 	if err != nil {
 		return err
 	}
@@ -155,11 +180,12 @@ func (guard *captureGuard) apply(ctx context.Context, plans []openwrt.GatewayPla
 		if err := guard.retireBootChains(ctx, true); err != nil {
 			return err
 		}
-		if current == "" {
-			return nil
+		if current != "" {
+			if _, err := guard.run(ctx, "nft", []string{"delete", "table", "inet", captureGuardTable}, ""); err != nil {
+				return err
+			}
 		}
-		_, err = guard.run(ctx, "nft", []string{"delete", "table", "inet", captureGuardTable}, "")
-		return err
+		return guard.serviceReplies(ctx, false)
 	}
 	var chains strings.Builder
 	for i, plan := range plans {
@@ -171,13 +197,18 @@ func (guard *captureGuard) apply(ctx context.Context, plans []openwrt.GatewayPla
 	}
 	body := chains.String()
 	comment := fmt.Sprintf("%s %x", guard.owner, sha256.Sum256([]byte(body)))
-	fragment := []byte(header + body)
+	boot := header + body
+	trackReplies := slices.ContainsFunc(plans, func(p openwrt.GatewayPlan) bool { return p.InterceptOutput })
+	if trackReplies {
+		boot += openwrt.RenderServiceReplies(guard.owner)
+	}
+	fragment := []byte(boot)
 	offload, err := openwrt.FW4FlowtableHandle(ctx, guard.runner)
 	if err != nil {
 		return err
 	}
 	if current == comment && bytes.Equal(previous, fragment) {
-		return nil
+		return guard.serviceReplies(ctx, trackReplies)
 	}
 	txn := ""
 	if current != "" {
@@ -190,6 +221,11 @@ func (guard *captureGuard) apply(ctx context.Context, plans []openwrt.GatewayPla
 	}
 	if _, err = guard.run(ctx, "nft", []string{"-f", "-"}, pending); err != nil {
 		return err
+	}
+	if trackReplies {
+		if err := guard.serviceReplies(ctx, true); err != nil {
+			return err
+		}
 	}
 	if !bytes.Equal(previous, fragment) {
 		if err := state.WriteFileAtomic(guard.file, fragment, 0600); err != nil {
@@ -206,6 +242,9 @@ func (guard *captureGuard) apply(ctx context.Context, plans []openwrt.GatewayPla
 	// Commit the verified generation without a rule-free interval.
 	txn = "delete table inet " + captureGuardTable + "\n" + fmt.Sprintf("table inet %s {\ncomment %q\n%s}\n", captureGuardTable, comment, body)
 	_, err = guard.run(ctx, "nft", []string{"-f", "-"}, txn)
+	if err == nil && !trackReplies {
+		return guard.serviceReplies(ctx, false)
+	}
 	return err
 }
 
@@ -271,7 +310,7 @@ func (activation *OpenWrtActivation) guardDisabled() (bool, error) {
 // A transition retains both classifications until the new generation passes
 // its post-activation probe. Deactivation and manager recovery replay the
 // complete snapshot, including after a failed target and a failed rollback.
-func (activation *OpenWrtActivation) loadGuardPlans() ([]openwrt.GatewayPlan, error) {
+func (activation *OpenWrtActivation) loadGuardPlans(ctx context.Context) ([]openwrt.GatewayPlan, error) {
 	content, err := activation.State.Read(captureGuardSnapshot)
 	if err == nil {
 		var plans []openwrt.GatewayPlan
@@ -292,6 +331,14 @@ func (activation *OpenWrtActivation) loadGuardPlans() ([]openwrt.GatewayPlan, er
 	}
 	if err != nil {
 		return nil, err
+	}
+	// An older installation published its actual ingress policy before
+	// directional LAN hints existed. Preserve its plan and supplement only
+	// those hints; ambiguity retains the conservative classifier.
+	if len(active.Plan.IncludeInterfaces) == 0 && len(active.Plan.GuardLANInterfaces) == 0 {
+		if topology, err := activation.gateway.Detect(ctx); err == nil {
+			active.Plan.GuardLANInterfaces = topology.LANInterfaces
+		}
 	}
 	return []openwrt.GatewayPlan{active.Plan}, nil
 }
@@ -314,7 +361,7 @@ func (activation *OpenWrtActivation) protect(ctx context.Context, plan *openwrt.
 	if err != nil || disabled {
 		return err
 	}
-	plans, err := activation.loadGuardPlans()
+	plans, err := activation.loadGuardPlans(ctx)
 	if err != nil {
 		return err
 	}
@@ -373,7 +420,7 @@ func (activation *OpenWrtActivation) commitRefreshedGuard(ctx context.Context, p
 	if err != nil || disabled {
 		return err
 	}
-	plans, err := activation.loadGuardPlans()
+	plans, err := activation.loadGuardPlans(ctx)
 	if err != nil {
 		return err
 	}
@@ -470,7 +517,7 @@ func (activation *OpenWrtActivation) ProtectStart(ctx context.Context) error {
 		if err != nil || disabled {
 			return err
 		}
-		plans, err := activation.loadGuardPlans()
+		plans, err := activation.loadGuardPlans(ctx)
 		if err != nil {
 			return err
 		}

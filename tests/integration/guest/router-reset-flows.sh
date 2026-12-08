@@ -25,6 +25,7 @@ flows() {
 		done
 	done
 }
+[ "$(settings '{"interfaceMode":"exclude","autoDetectWAN":false,"excludedInterfaces":["guard-unused"]}')" = 200 ]
 # No masquerade: old TCP sockets can survive a conntrack flush and be
 # picked up midstream by loose tracking. Keep the receiver's route intact.
 uci set 'firewall.@zone[1].masq=0'
@@ -116,6 +117,8 @@ for family in 4 6; do
 done
 sleep 1
 for family in 4 6; do grep -q restored "$out/UDP$family.rx"; done
+sh /mnt/integration-input/guest/guard-directions.sh "$out/directions" "$cookie" "$csrf"
+[ "$(settings '{"interfaceMode":"explicit","includedInterfaces":["br-lan"],"excludedInterfaces":[]}')" = 200 ]
 uci set 'firewall.@zone[1].masq=1'
 uci commit firewall
 fw4 reload

@@ -54,24 +54,27 @@ func RenderCaptureGuard(plan GatewayPlan, generation int, owner string) (string,
 	b.WriteString("ct status dnat return\n")
 	// Loose tracking can pick up an old TCP connection from either side
 	// after a reset. Use the actual interface boundary when it is known.
-	if len(plan.IncludeInterfaces) != 0 {
-		fmt.Fprintf(&b, "jump %soriginal\njump %sreply\n", prefix, prefix)
-	} else {
+	if len(plan.IncludeInterfaces) == 0 {
+		if len(plan.GuardLANInterfaces) != 0 {
+			lan := quoteStrings(plan.GuardLANInterfaces)
+			fmt.Fprintf(&b, "iifname { %s } oifname != { %s } goto %soriginal\noifname { %s } iifname != { %s } goto %sreply\n", lan, lan, prefix, lan, lan, prefix)
+		}
 		if len(plan.ExcludeInterfaces) != 0 {
 			wan := quoteStrings(plan.ExcludeInterfaces)
 			fmt.Fprintf(&b, "iifname { %s } goto %sreply\noifname { %s } goto %soriginal\n", wan, prefix, wan, prefix)
 		}
-		fmt.Fprintf(&b, "ct direction reply goto %sreply\njump %soriginal\n", prefix, prefix)
 	}
+	fmt.Fprintf(&b, "jump %soriginal\njump %sreply\n", prefix, prefix)
 	b.WriteString("}\n")
 	if plan.InterceptOutput {
 		fmt.Fprintf(&b, "chain %soutput {\ntype filter hook output priority -11; policy accept;\ncomment %q\n", prefix, owner)
-		b.WriteString("ct direction reply return\noifname \"lo\" return\nfib daddr type local return\n")
+		b.WriteString("oifname \"lo\" return\nfib daddr type local return\n")
 		if usesTUN(plan.Mode) {
 			fmt.Fprintf(&b, "oifname %q return\n", plan.TUNDevice)
 		}
 		fmt.Fprintf(&b, "meta mark 0x%08x return\nmeta mark & 0x0000ff00 != 0 return\n", plan.LoopMark)
 
+		renderLocalServiceBypass(&b, plan)
 		renderProtocolPorts(&b, "tcp", "sport", plan.BypassTCPPorts, false)
 		renderProtocolPorts(&b, "udp", "sport", plan.BypassUDPPorts, false)
 		if len(plan.BypassUIDs) > 0 {
@@ -120,6 +123,27 @@ func renderGuardDestinations(b *strings.Builder, plan GatewayPlan, prefix, dst, 
 		fmt.Fprintf(b, "ip %s != @%scapture4 return\n", dst, prefix)
 	}
 	b.WriteString("meta l4proto { tcp, udp } counter drop\n")
+}
+
+// A TCP server emits SYN+ACK on a passive open. Remember the local and peer
+// endpoints independently of conntrack so a reset cannot turn an ordinary
+// router client into a server reply. A new active open retires a reused tuple.
+func RenderServiceReplies(owner string) string {
+	var b strings.Builder
+	for _, family := range []string{"4", "6"} {
+		fmt.Fprintf(&b, "set boxctl_guard_admin%s { type ipv%s_addr . inet_service . ipv%s_addr . inet_service; flags dynamic,timeout; timeout 24h; size 16384; comment %q; }\n", family, family, family, owner)
+	}
+	fmt.Fprintf(&b, "chain boxctl_guard_admin_output { type filter hook output priority -151; policy accept; comment %q;\n", owner)
+	for _, f := range []struct{ ip, set string }{{"ip", "boxctl_guard_admin4"}, {"ip6", "boxctl_guard_admin6"}} {
+		tuple := f.ip + " saddr . tcp sport . " + f.ip + " daddr . tcp dport"
+		fmt.Fprintf(&b, "tcp flags & (syn | ack) == syn delete @%s { %s }\n", f.set, tuple)
+		fmt.Fprintf(&b, "tcp flags & (syn | ack) == (syn | ack) update @%s { %s }\n", f.set, tuple)
+		// 0x100 is in boxctl's existing external packet-mark bypass range.
+		// Only mark packets from a known passive TCP socket that have no mark.
+		fmt.Fprintf(&b, "%s @%s update @%s { %s } meta mark 0 meta mark set 0x100\n", tuple, f.set, f.set, tuple)
+	}
+	b.WriteString("}\n")
+	return b.String()
 }
 
 // Replacing fw4's flowtable drains cached software and driver paths before a

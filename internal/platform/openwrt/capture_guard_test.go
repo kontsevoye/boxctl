@@ -38,7 +38,7 @@ func TestCaptureGuardForwardAndReplyClassification(t *testing.T) {
 		if strings.Contains(body, `oifname "clash-tun" return`) != usesTUN(mode) {
 			t.Fatalf("incorrect tunnel exemption for %s", mode)
 		}
-		if !strings.Contains(body, "ct direction reply return") || !strings.Contains(body, "meta skuid { 104 } return") {
+		if strings.Contains(body, "ct direction reply") || !strings.Contains(body, "meta skuid { 104 } return") {
 			t.Fatal("management reply or UID exemption missing")
 		}
 		plan.CaptureCIDRs = nil
@@ -46,5 +46,30 @@ func TestCaptureGuardForwardAndReplyClassification(t *testing.T) {
 		if err != nil || strings.Contains(body, "meta nfproto != ipv4 return") {
 			t.Fatalf("broad %s IPv6 capture escaped: %v", mode, err)
 		}
+	}
+}
+
+func TestExcludeGuardUsesPositiveTopologyAndConservativeFallback(t *testing.T) {
+	plan := DefaultGatewayPlan(ModeTPROXY)
+	plan.ExcludeInterfaces = []string{"excluded"}
+	plan.GuardLANInterfaces = []string{"known-lan"}
+	body, err := RenderCaptureGuard(plan, 0, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := strings.SplitN(body, "chain boxctl_guard_forward {", 2)[1]
+	for _, rule := range []string{
+		`iifname { "excluded" } goto boxctl_guard_reply`,
+		`oifname { "excluded" } goto boxctl_guard_original`,
+		`iifname { "known-lan" } oifname != { "known-lan" } goto boxctl_guard_original`,
+		`oifname { "known-lan" } iifname != { "known-lan" } goto boxctl_guard_reply`,
+		"jump boxctl_guard_original\njump boxctl_guard_reply",
+	} {
+		if !strings.Contains(forward, rule) {
+			t.Errorf("missing directional rule %q", rule)
+		}
+	}
+	if strings.Contains(forward, "ct direction") {
+		t.Fatal("loose conntrack orientation can flip after reset")
 	}
 }

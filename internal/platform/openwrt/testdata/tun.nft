@@ -65,6 +65,8 @@ table inet clash {
 		meta mark & 0x0000ff00 != 0x00000000 return
 		udp sport 67 udp dport 68 return
 		udp sport 68 udp dport 67 return
+		oifname { "br-lan", "lan2" } udp sport 53 @th,80,8 & 0x80 == 0x80 return
+		oifname { "br-lan", "lan2" } udp sport 123 @th,64,8 & 0x07 == 4 return
 		tcp sport { 7890, 7891, 7892, 7893, 7894 } return
 		udp sport { 7890, 7891, 7892, 7893, 7894 } return
 		meta skuid @bypass_uids return
