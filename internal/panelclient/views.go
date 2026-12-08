@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"regexp"
 	"slices"
@@ -94,16 +93,8 @@ func project(id string, p map[string]string, data json.RawMessage) (json.RawMess
 		}
 		return json.Marshal(out)
 	case "connections.reset-router":
-		var r struct{ Status, Core, Conntrack, Offload string }
-		if err := json.Unmarshal(data, &r); err != nil {
-			return data, errors.New("invalid router connection reset report")
-		}
-		if r.Offload == "failed" {
-			return data, fmt.Errorf("router connection reset status %q: offload retirement failed", r.Status)
-		}
-		if r.Status != "complete" || r.Core != "closed" || r.Conntrack != "flushed" || (r.Offload != "retired" && r.Offload != "none") {
-			return data, fmt.Errorf("router connection reset status %q: completion of all components was not confirmed", r.Status)
-		}
+		_, err := ParseRouterReset(data)
+		return data, err
 	case "config.validate", "profiles.validate", "diagnostics.doctor", "diagnostics.firewall":
 		var r struct {
 			Valid  bool
