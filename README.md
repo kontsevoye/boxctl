@@ -29,7 +29,16 @@ Actual boxctl interface with demo data. English · 30 seconds.
 
 </details>
 
-Operate a remote router from macOS or Linux using the [CLI setup and action matrix](docs/cli-parity.md) or the [interactive terminal panel](docs/tui.md).
+## Remote management
+
+Use `boxctl panel` for unattended JSON commands, `boxctl tui` for the interactive terminal panel and `boxctl mcp stdio` for an MCP client. Each client uses the panel account and its existing permissions. On a Mac, use a native build over HTTPS or run the installed OpenWrt binary over a host-key-verified SSH connection.
+
+Provision the panel administrator password once in an owner-only file and configure the panel origin. The clients can then authenticate unattended. A fresh installation can claim its first administrator through the CLI or the explicit MCP setup mode. Registering a WebAuthn passkey requires the authenticator ceremony.
+
+- [macOS setup and command-by-command action matrix](docs/cli-parity.md)
+- [Interactive terminal controls](docs/tui.md)
+- [MCP tools, credentials and SSH client configuration](docs/mcp.md)
+- [Connection history sampling and retention](docs/connection-history.md)
 
 ## Features
 
