@@ -115,7 +115,7 @@ func profileRules(format, content string) ([]json.RawMessage, encodeRules, error
 	}
 	var doc, extra yaml.Node
 	dec := yaml.NewDecoder(strings.NewReader(content))
-	if dec.Decode(&doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode || dec.Decode(&extra) != io.EOF {
+	if dec.Decode(&doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode || !errors.Is(dec.Decode(&extra), io.EOF) {
 		return nil, nil, errors.New("expected a single YAML profile mapping")
 	}
 	root := doc.Content[0]

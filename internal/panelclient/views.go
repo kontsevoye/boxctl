@@ -61,8 +61,11 @@ func project(id string, p map[string]string, data json.RawMessage) (json.RawMess
 		out := []record{}
 		for _, r := range rows {
 			passes := true
-			for _, k := range []string{"type", "action", "engine"} {
+			for _, k := range []string{"type", "action", "engine", "component"} {
 				v := r.str(k)
+				if k == "component" && v == "" {
+					v = "system"
+				}
 				if k == "engine" && v == "" {
 					v = "mihomo"
 				}

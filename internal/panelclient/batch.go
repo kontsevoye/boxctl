@@ -1,10 +1,14 @@
 package panelclient
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 )
 
 type batchItem struct {
@@ -29,8 +33,18 @@ func (c *Client) batch(ctx context.Context, a Action, in Input) (json.RawMessage
 		if err != nil {
 			return nil, err
 		}
+		slices.SortStableFunc(rows, func(a, b record) int {
+			ta, _ := time.Parse(time.RFC3339Nano, a.str("updatedAt"))
+			tb, _ := time.Parse(time.RFC3339Nano, b.str("updatedAt"))
+			return cmp.Or(ta.Compare(tb), strings.Compare(a.str("name"), b.str("name")))
+		})
+		seen := map[string]bool{}
 		for _, r := range rows {
 			name := r.str("name")
+			if !strings.EqualFold(r.str("vehicleType"), "http") || seen[name] {
+				continue
+			}
+			seen[name] = true
 			work = append(work, batchItem{name, "providers.update", Input{Params: map[string]string{"name": name, "kind": in.Params["kind"]}}})
 		}
 	} else {

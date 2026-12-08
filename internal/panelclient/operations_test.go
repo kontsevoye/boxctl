@@ -1,0 +1,253 @@
+package panelclient_test
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kontsevoye/boxctl/internal/app"
+	pc "github.com/kontsevoye/boxctl/internal/panelclient"
+	"github.com/kontsevoye/boxctl/internal/rulelist"
+	"github.com/kontsevoye/boxctl/internal/state"
+	"github.com/kontsevoye/boxctl/internal/web"
+)
+
+func requireOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func run(t *testing.T, c *pc.Client, id string, in pc.Input) json.RawMessage {
+	t.Helper()
+	r, err := c.Run(t.Context(), id, in)
+	requireOK(t, err)
+	return r
+}
+
+// Use the production session manager, credential store, CSRF middleware,
+// revision checks and filesystem-backed profile and rule-list services.
+func protected(t *testing.T, svc web.Services) *pc.Client {
+	t.Helper()
+	root := t.TempDir()
+	cred, err := app.NewCredentialStore(root)
+	requireOK(t, err)
+	password := t.Name() + "-fixture"
+	requireOK(t, cred.SetPassword(password))
+	svc.Credentials, svc.SessionSecrets = cred, cred
+	handler, err := web.NewHandler(web.Config{CookieSecure: true}, svc)
+	requireOK(t, err)
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	cert := filepath.Join(root, "ca.pem")
+	requireOK(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
+	passwordFile := filepath.Join(root, "client-password")
+	requireOK(t, os.WriteFile(passwordFile, []byte(password+"\n"), 0600))
+	t.Setenv("BOXCTL_URL", server.URL)
+	t.Setenv("BOXCTL_PASSWORD_FILE", passwordFile)
+	t.Setenv("BOXCTL_CA_FILE", cert)
+	anon, err := pc.New(server.URL)
+	requireOK(t, err)
+	_, err = anon.Run(t.Context(), "auth.session", pc.Input{})
+	var httpErr *pc.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != 401 {
+		t.Fatalf("unauthenticated session: %v", err)
+	}
+	c, err := pc.FromEnv(t.Context())
+	requireOK(t, err)
+	if raw := run(t, c, "auth.session", pc.Input{}); strings.Contains(string(raw), "csrf") || !strings.Contains(string(raw), "administrator") {
+		t.Fatalf("unexpected public identity")
+	}
+	return c
+}
+
+func TestRuleListCRUDThroughPanel(t *testing.T) {
+	c := protected(t, web.Services{RuleLists: app.RuleListService{Store: &rulelist.Store{Directory: t.TempDir()}}})
+	create, _ := pc.Lookup("rule-lists.create")
+	raw := run(t, c, create.ID, pc.Input{Body: create.Example})
+	var doc web.RuleListDocument
+	requireOK(t, json.Unmarshal(raw, &doc))
+	params := map[string]string{"id": doc.ID, "revision": doc.Revision}
+	if doc.ID != "local" || doc.Revision == "" {
+		t.Fatal("missing saved document")
+	}
+	if raw := run(t, c, "rule-lists.get", pc.Input{Params: map[string]string{"id": doc.ID}}); !strings.Contains(string(raw), doc.Revision) {
+		t.Fatal("read returned different revision")
+	}
+	raw = run(t, c, "rule-lists.update", pc.Input{Params: params, Body: json.RawMessage(`{"content":"other.example"}`)})
+	var changed web.RuleListDocument
+	requireOK(t, json.Unmarshal(raw, &changed))
+	if changed.Revision == doc.Revision || !strings.Contains(changed.Content, "other.example") {
+		t.Fatal("update did not persist")
+	}
+	if _, err := c.Run(t.Context(), "rule-lists.delete", pc.Input{Params: params, Confirm: true}); err == nil {
+		t.Fatal("stale deletion succeeded")
+	}
+	params["revision"] = changed.Revision
+	run(t, c, "rule-lists.delete", pc.Input{Params: params, Confirm: true})
+	if raw := run(t, c, "rule-lists.list", pc.Input{}); string(raw) != "[]" {
+		t.Fatalf("list after deletion: %s", raw)
+	}
+}
+
+func TestNativeRuleEditsThroughProfileStore(t *testing.T) {
+	root := t.TempDir()
+	profiles, err := app.NewProfilesService(root, nil)
+	requireOK(t, err)
+	configs := &app.ConfigService{Preparer: &app.ActiveMihomoPreparer{Profiles: profiles.Store}, ValidateEngine: func(context.Context, string, []byte) error { return nil }}
+	c := protected(t, web.Services{Profiles: profiles, Config: configs})
+	for _, tc := range []struct{ engine, source, newRule, replacement string }{
+		{"mihomo", "# retain me\nmode: rule\nrules: [MATCH,DIRECT]\n", `"DOMAIN,example.org,DIRECT"`, `"MATCH,DIRECT"`},
+		{"sing-box", `{"counter":9007199254740993,"route":{"rules":[],"final":"direct"}}`, `{"domain":["example.org"],"outbound":"direct"}`, `{"protocol":"dns","action":"hijack-dns"}`},
+	} {
+		profile := state.ActiveProfile{Engine: tc.engine, Name: "test"}
+		requireOK(t, profiles.Store.Create(t.Context(), profile, []byte(tc.source)))
+		id := tc.engine + ":test"
+		p := map[string]string{"id": id}
+		var view struct {
+			Revision string
+			Rules    []json.RawMessage
+		}
+		read := func() {
+			raw := run(t, c, "rules.configured", pc.Input{Params: map[string]string{"id": id}})
+			requireOK(t, json.Unmarshal(raw, &view))
+			p["revision"] = view.Revision
+		}
+		read()
+		originalCount := len(view.Rules)
+		old := view.Revision
+		p["index"] = "0"
+		run(t, c, "rules.create", pc.Input{Params: p, Body: json.RawMessage(`{"rule":` + tc.newRule + `}`)})
+		if _, err := c.Run(t.Context(), "rules.delete", pc.Input{Params: p, Confirm: true}); err == nil {
+			t.Fatal("stale index accepted")
+		}
+		read()
+		if view.Revision == old || len(view.Rules) != originalCount+1 {
+			t.Fatal("rule not inserted")
+		}
+		run(t, c, "rules.update", pc.Input{Params: p, Body: json.RawMessage(`{"rule":` + tc.replacement + `}`)})
+		read()
+		if !strings.Contains(string(view.Rules[0]), strings.Trim(tc.replacement, "\"")) {
+			t.Fatalf("replacement missing: %s", view.Rules[0])
+		}
+		run(t, c, "rules.delete", pc.Input{Params: p, Confirm: true})
+		read()
+		if len(view.Rules) != originalCount {
+			t.Fatal("rule not removed")
+		}
+		source, err := profiles.Store.Get(profile)
+		requireOK(t, err)
+		if tc.engine == "mihomo" && !strings.Contains(string(source), "# retain me") || tc.engine == "sing-box" && !strings.Contains(string(source), "9007199254740993") {
+			t.Fatal("unrelated config lost")
+		}
+	}
+}
+
+type coreFixture struct {
+	web.CoreService
+	selected string
+}
+
+func (f *coreFixture) ProxyGroups(context.Context) ([]web.ProxyGroup, error) {
+	return []web.ProxyGroup{{Name: "Office", Type: "Selector", Selected: f.selected, Options: []web.ProxyOption{{Name: "East", Provider: "sub"}, {Name: "West", Provider: "sub"}}}}, nil
+}
+func (f *coreFixture) SelectProxy(_ context.Context, group, proxy string) error {
+	if group != "Office" {
+		return web.ErrNotFound
+	}
+	f.selected = proxy
+	return nil
+}
+func (*coreFixture) StreamConnections(context.Context) (<-chan web.ConnectionStreamSnapshot, error) {
+	a := web.Connection{ID: "first", Host: "demo.example", SourceIP: "192.0.2.1", SourceHostname: "test-laptop", DestinationIP: "2001:db8::1", Network: "tcp", Rule: "DOMAIN", Chains: []string{"office"}}
+	b := web.Connection{ID: "second", Host: "demo.example", Source: "192.0.2.10:80"}
+	ch := make(chan web.ConnectionStreamSnapshot, 2)
+	ch <- web.ConnectionStreamSnapshot{Active: []web.Connection{a, b}, Closed: []web.Connection{{ID: "earlier", Host: "before.example"}}}
+	ch <- web.ConnectionStreamSnapshot{Active: []web.Connection{b}, Closed: []web.Connection{a}}
+	close(ch)
+	return ch, nil
+}
+
+func TestGroupSelectionAndObservedClosures(t *testing.T) {
+	c := protected(t, web.Services{Core: &coreFixture{selected: "East"}})
+	run(t, c, "groups.select", pc.Input{Body: json.RawMessage(`{"group":"Office","proxy":"West"}`)})
+	options := run(t, c, "proxies.get", pc.Input{Params: map[string]string{"name": "West"}})
+	if !strings.Contains(string(options), `"selected":true`) {
+		t.Fatal("selected option missing")
+	}
+	var group web.ProxyGroup
+	requireOK(t, json.Unmarshal(run(t, c, "groups.get", pc.Input{Params: map[string]string{"group": "Office"}}), &group))
+	if group.Selected != "West" {
+		t.Fatal("selection not applied")
+	}
+	for _, tc := range []struct {
+		view  string
+		p     map[string]string
+		n     int
+		state string
+	}{
+		{"closed", map[string]string{"client": "test-laptop", "address": "2001:db8::1", "site": "example", "rule": "DOMAIN", "chain": "office", "network": "tcp", "samples": "2"}, 1, "closed"},
+		{"all", map[string]string{"client": "192.0.2.1", "samples": "2"}, 1, "closed"},
+		{"closed", map[string]string{"site": "before.example"}, 1, "closed"},
+		{"all", map[string]string{"samples": "2"}, 2, "closed"},
+		{"current", map[string]string{"id": "second"}, 1, "current"},
+	} {
+		raw := run(t, c, "connections."+tc.view, pc.Input{Params: tc.p})
+		var rows []struct{ ID, State string }
+		requireOK(t, json.Unmarshal(raw, &rows))
+		if len(rows) != tc.n || rows[0].State != tc.state {
+			t.Fatalf("%s: %s", tc.view, raw)
+		}
+	}
+}
+
+func TestRouterResetRequiresConfirmationAndReturnsPartialData(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/v1/router/connections/reset" || r.Method != "POST" {
+			t.Errorf("unexpected reset route")
+		}
+		var input struct{ Confirm bool }
+		if json.NewDecoder(r.Body).Decode(&input) != nil || !input.Confirm {
+			t.Errorf("missing wire confirmation")
+		}
+		_, _ = w.Write([]byte(`{"data":{"status":"partial","core":{"ok":true},"conntrack":{"ok":false}}}`))
+	}))
+	defer server.Close()
+	c, err := pc.New(server.URL)
+	requireOK(t, err)
+	if _, err := c.Run(t.Context(), "connections.reset-router", pc.Input{}); err == nil || calls != 0 {
+		t.Fatal("unguarded reset")
+	}
+	raw, err := c.Run(t.Context(), "connections.reset-router", pc.Input{Confirm: true})
+	if err == nil || !strings.Contains(string(raw), "conntrack") || calls != 1 {
+		t.Fatal("lost partial failure")
+	}
+}
+
+func TestClientOriginAndRedirectPolicy(t *testing.T) {
+	for _, origin := range []string{"http://router.example", "https://user:pass@example.org", "https://example.org/path", "https://example.org/?q=1"} {
+		if _, err := pc.New(origin); err == nil {
+			t.Fatal("accepted invalid panel origin")
+		}
+	}
+	recipient := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("forwarded credentials") }))
+	defer recipient.Close()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, recipient.URL, http.StatusTemporaryRedirect)
+	}))
+	defer s.Close()
+	c, err := pc.New(s.URL)
+	requireOK(t, err)
+	if err := c.Login(t.Context(), "fixture"); err == nil {
+		t.Fatal("followed redirect")
+	}
+}

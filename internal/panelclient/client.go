@@ -3,6 +3,8 @@ package panelclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,14 +37,32 @@ func New(origin string) (*Client, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Trim(u.EscapedPath(), "/") != "" {
 		return nil, errors.New("BOXCTL_URL must be an HTTP(S) panel origin")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())) {
+	loopbackHTTP := u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
+	if u.Scheme != "https" && !loopbackHTTP {
 		return nil, errors.New("use HTTPS for a remote panel or HTTP over a loopback tunnel")
 	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{origin: u.Scheme + "://" + u.Host, http: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	var transport http.RoundTripper
+	if certFile := os.Getenv("BOXCTL_CA_FILE"); certFile != "" {
+		pem, err := os.ReadFile(certFile) // #nosec G304 G703 -- explicitly selected local CA bundle.
+		if err != nil {
+			return nil, fmt.Errorf("read BOXCTL_CA_FILE: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			return nil, err
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, errors.New("BOXCTL_CA_FILE contains no certificates")
+		}
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		transport = t
+	}
+	return &Client{origin: u.Scheme + "://" + u.Host, http: &http.Client{Transport: transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // FromEnv logs in with an existing administrator password. File contents never
@@ -56,7 +76,7 @@ func FromEnv(ctx context.Context) (*Client, error) {
 	if path == "" {
 		return nil, errors.New("set BOXCTL_PASSWORD_FILE to the administrator password file")
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 G703 -- explicitly selected local credential file, checked below.
 	if err != nil {
 		return nil, fmt.Errorf("open password file: %w", err)
 	}
@@ -127,7 +147,7 @@ func (c *Client) request(ctx context.Context, method, path string, in Input, hea
 	if in.Binary != nil {
 		data = in.Binary
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.origin+"/api/v1"+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+"/api/v1"+path, bytes.NewReader(data)) // #nosec G704 -- validated panel origin and catalog route.
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +167,7 @@ func (c *Client) request(ctx context.Context, method, path string, in Input, hea
 	for k, v := range headers {
 		req.Header[k] = v
 	}
-	res, err := c.http.Do(req)
+	res, err := c.http.Do(req) // #nosec G704 -- requests are confined to the configured origin; redirects are disabled.
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +211,8 @@ func (c *Client) call(ctx context.Context, method, path string, in Input, header
 	return envelope.Data, nil
 }
 
-func validate(a Action, in Input) error {
+// Validate rejects invalid inputs before authentication or any mutation.
+func (a Action) Validate(in Input) error {
 	if a.Confirm && !in.Confirm {
 		return invalid("%s requires explicit confirmation", a.ID)
 	}
@@ -255,7 +276,7 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 	if !ok {
 		return nil, invalid("unknown panel action %q", id)
 	}
-	if err := validate(a, in); err != nil {
+	if err := a.Validate(in); err != nil {
 		return nil, err
 	}
 	path, err := route(a, in)
@@ -264,6 +285,9 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	if a.Method == "BROWSER" {
+		return json.Marshal(map[string]string{"url": c.origin + path})
+	}
 	switch id {
 	case "rules.configured", "rules.create", "rules.update", "rules.delete":
 		return c.savedRules(ctx, a, path, in)
@@ -307,6 +331,28 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 	data, err := c.call(ctx, a.Method, path, in, h)
 	if err != nil {
 		return nil, err
+	}
+	if id == "external.open" {
+		var r record
+		if err := json.Unmarshal(data, &r); err != nil {
+			return nil, err
+		}
+		u, _ := url.Parse(c.origin)
+		port := u.Port()
+		if port == "" {
+			port = "80"
+			if u.Scheme == "https" {
+				port = "443"
+			}
+		}
+		path := r.str("path")
+		controller := r.str("controllerPath")
+		if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || !strings.HasPrefix(controller, "/") {
+			return nil, errors.New("invalid dashboard link")
+		}
+		q := url.Values{"protocol": {u.Scheme}, "hostname": {u.Hostname()}, "port": {port}, "secondaryPath": {controller}, "disableUpgradeCore": {"1"}}
+		r["url"], _ = json.Marshal(c.origin + path + "#/setup?" + q.Encode())
+		return json.Marshal(r)
 	}
 	return project(a.ID, in.Params, data)
 }
