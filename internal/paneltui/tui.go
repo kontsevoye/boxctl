@@ -4,11 +4,14 @@ package paneltui
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"sort"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/atotto/clipboard"
 	"github.com/kontsevoye/boxctl/internal/panelclient"
 )
 
@@ -49,6 +52,8 @@ type model struct {
 	lines              []string
 	offset             int
 	failed, busy, live bool
+	sessionEnded       bool
+	clipboardPending   bool
 	cancel             context.CancelFunc
 	requestCtx         context.Context
 	serial             uint64
@@ -96,11 +101,13 @@ func (m *model) stop() {
 	m.serial++
 	m.busy, m.live, m.searching = false, false, false
 	m.events = nil
+	m.clipboardPending = false
 }
 
 func (m *model) open(a panelclient.Action) tea.Cmd {
 	m.stop()
 	m.action, m.screen = a, form
+	m.sessionEnded = false
 	m.fields, m.focus = fieldsFor(a, m.width), 0
 	m.request, m.message = request{}, ""
 	if len(m.fields) == 0 {
@@ -240,6 +247,7 @@ func (m *model) receive(r response) tea.Cmd {
 	m.failed = r.err != nil
 	switch {
 	case r.err != nil:
+		m.outputFilter, m.offset = "", 0
 		m.content = plain(r.err.Error())
 		if r.text != "" {
 			m.content += "\n\n" + plain(r.text)
@@ -252,8 +260,38 @@ func (m *model) receive(r response) tea.Cmd {
 			m.statusSummary = summarizeStatus(r.text)
 		}
 	}
+	if endsSession(m.action.ID, r) {
+		m.sessionEnded = true
+		m.actions = publicActions(m.actions)
+		m.status, _ = panelclient.Lookup("setup.status")
+		m.query, m.selected = "", 0
+		m.fields, m.request = nil, request{}
+		m.message = "Session ended. Reopen boxctl tui to sign in."
+	}
 	m.layoutOutput()
 	return nil
+}
+
+func endsSession(id string, r response) bool {
+	if r.err != nil {
+		var e *panelclient.HTTPError
+		return errors.As(r.err, &e) && (e.Status == http.StatusUnauthorized || (id == "backups.import" && e.Code == "session_revocation_failed"))
+	}
+	if id == "auth.logout" {
+		return true
+	}
+	if id == "backups.import" {
+		var result struct{ SessionsRevoked bool }
+		return json.Unmarshal([]byte(r.text), &result) == nil && result.SessionsRevoked
+	}
+	return false
+}
+
+type formClipboard struct {
+	serial  uint64
+	focus   int
+	content string
+	err     error
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -267,6 +305,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.confirm.SetWidth(max(1, m.width-6))
 		m.layoutOutput()
 		return m, nil
+	case formClipboard:
+		if !m.clipboardPending || m.screen != form || m.serial != msg.serial || m.focus != msg.focus {
+			return m, nil
+		}
+		m.clipboardPending = false
+		m.message = ""
+		if msg.err != nil || msg.content == "" {
+			m.message = "Clipboard is empty or unavailable. Edit the field or clear it with Ctrl+U."
+			m.fields[m.focus].pasteError = m.message
+			return m, nil
+		}
+		return m, m.pasteField(msg.content)
+	case tea.PasteMsg:
+		if m.screen == form {
+			if m.clipboardPending {
+				return m, nil
+			}
+			return m, m.pasteField(msg.Content)
+		}
 	case response:
 		return m, m.receive(msg)
 	case tea.KeyPressMsg:
@@ -388,14 +445,46 @@ func (m *model) applyFilter() {
 	}
 }
 
+func (m *model) pasteField(content string) tea.Cmd {
+	if m.focus >= len(m.fields) {
+		return nil
+	}
+	f := &m.fields[m.focus]
+	if strings.ContainsAny(content, "\r\n\t") {
+		f.pasteError = pasteWarning
+		m.message = pasteWarning
+		return nil
+	}
+	if content != "" {
+		f.pasteError = ""
+		m.message = ""
+	}
+	return updateEditor(&f.input, tea.PasteMsg{Content: content})
+}
+
 func (m *model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 	last := len(m.fields) // the submit button
+	if m.clipboardPending && msg.String() != "esc" {
+		return nil
+	}
 	switch msg.String() {
 	case "esc":
+		m.clipboardPending = false
 		m.screen, m.message = catalog, ""
 		return nil
 	case "ctrl+s":
 		return m.submit()
+	case "ctrl+v":
+		if m.focus == last {
+			return nil
+		}
+		m.clipboardPending = true
+		m.message = "Reading clipboard. Esc cancels this form."
+		serial, focus := m.serial, m.focus
+		return func() tea.Msg {
+			content, err := clipboard.ReadAll()
+			return formClipboard{serial, focus, content, err}
+		}
 	case "enter":
 		if m.focus == last {
 			return m.submit()
@@ -407,7 +496,14 @@ func (m *model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.focus = (m.focus + last) % (last + 1)
 	default:
 		if m.focus < last {
-			return updateEditor(&m.fields[m.focus].input, msg)
+			f := &m.fields[m.focus]
+			old := f.input.Value()
+			cmd := updateEditor(&f.input, msg)
+			if old != f.input.Value() || msg.String() == "ctrl+u" {
+				f.pasteError = ""
+				m.message = ""
+			}
+			return cmd
 		}
 		return nil
 	}
@@ -448,6 +544,14 @@ func (m *model) reviewKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) resultKey(k string) tea.Cmd {
+	// Keep the acknowledgement of a potentially session-ending operation
+	// associated with this screen until the panel reports its outcome.
+	if m.busy && (m.action.ID == "auth.logout" || m.action.ID == "backups.import") && k != "q" {
+		return nil
+	}
+	if m.sessionEnded && (k == "r" || k == "w" || k == "e") {
+		return nil
+	}
 	switch k {
 	case "q":
 		m.stop()
@@ -472,7 +576,9 @@ func (m *model) resultKey(k string) tea.Cmd {
 			return m.execute(true)
 		}
 	case "/":
-		return m.startSearch()
+		if !m.failed {
+			return m.startSearch()
+		}
 	case "[", "]":
 		if m.action.ID == m.status.ID {
 			m.section(k == "]")

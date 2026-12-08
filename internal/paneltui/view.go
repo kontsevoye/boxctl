@@ -139,8 +139,11 @@ func (m *model) View() tea.View {
 		case "setup.status", "setup.initialize":
 			extra = "For an existing administrator, set BOXCTL_PASSWORD_FILE and reopen boxctl tui."
 		}
-		help = "↑↓/PgDn scroll   / filter   a actions   q quit"
-		if m.isRead() && !m.needsID() && !m.busy {
+		help = "↑↓/PgDn scroll   a actions   q quit"
+		if !m.failed {
+			help += "   / filter"
+		}
+		if m.isRead() && !m.needsID() && !m.busy && !m.sessionEnded {
 			help += "   r refresh"
 		}
 		if len(m.fields) > 0 {
@@ -149,7 +152,7 @@ func (m *model) View() tea.View {
 		if m.action.ID == m.status.ID {
 			help += "   [/] section"
 		}
-		if m.action.Stream {
+		if m.action.Stream && !m.sessionEnded {
 			help += "   w watch/pause"
 		}
 		if m.searching {
@@ -157,6 +160,13 @@ func (m *model) View() tea.View {
 			help = "Enter or Esc finish filter"
 		} else if m.outputFilter != "" {
 			extra = "Filter: " + plain(m.outputFilter)
+		}
+		if m.sessionEnded {
+			extra = ""
+			help = "↑↓/PgDn scroll   a public actions   q quit"
+		}
+		if m.busy && (m.action.ID == "auth.logout" || m.action.ID == "backups.import") {
+			help = "Waiting for the panel   q quit"
 		}
 	}
 	if m.message != "" {

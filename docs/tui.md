@@ -33,13 +33,13 @@ While typing in a filter, Enter or Esc returns to navigation with the filter app
 
 ## Requests and results
 
-The action list comes from the same catalog as the remote CLI. Required parameters carry an asterisk. JSON body fields show examples as placeholders. Only values you enter are sent. The **Full JSON body** field also accepts a complete JSON object or `@path/to/request.json`. Use it for multiline configuration, explicit empty strings, nested settings and engine-specific rules. For example, to edit one configuration rule, read `rules.configured` first and enter the returned revision and zero-based rule index into `rules.update`.
+The action list comes from the same catalog as the remote CLI. Required parameters carry an asterisk. JSON body fields show examples as placeholders. Only values you enter are sent. The **Full JSON body** field also accepts a complete JSON object or `@path/to/request.json`. For multiline or tab-indented content, use `@file`. Single-line form editors reject a paste containing line breaks or tabs. Edit the affected field or clear it with Ctrl+U before submitting. When Ctrl+V reads the clipboard, the form holds focus until the read finishes. Esc cancels the form. Use the full JSON body for explicit empty strings, nested settings and engine-specific rules. For example, to edit one configuration rule, read `rules.configured` first and enter the returned revision and zero-based rule index into `rules.update`.
 
 For a filtered connections view, open `connections.current`, enter a site or client filter, and press Ctrl+S. Use `w` on the result to follow the filtered snapshots. `connections.closed` shows the recent closures returned by the panel. The sample count controls how many snapshots the client observes before displaying the last one. Dashboard and connection streams replace the displayed snapshot. Log streams show the most recent 200 events, newest first. Leaving a watch cancels the subscription.
 
-Writes open a review showing the method, route and supplied values. Destructive actions require the **exact action ID** followed by Enter. `connections.close` takes one core connection ID. `connections.close-all` closes the active core's connections. `connections.reset-router` also resets router-wide conntrack and has its own confirmation. A partial failure displays the returned details alongside the error. After an interrupted mutation, inspect the current panel state before retrying.
+Writes open a review showing the method, route and supplied values. Destructive actions require the **exact action ID** followed by Enter. `connections.close` takes one core connection ID. `connections.close-all` closes the active core's connections. `connections.reset-router` also resets router-wide conntrack and has its own confirmation. A failure clears the line filter and displays the error and all returned details. Passwords, write-only source URLs, share links and subscription headers are masked in secret-bearing editors and request reviews. After an interrupted mutation, inspect the current panel state before retrying.
 
-For `backups.export`, enter a new local destination. The TUI saves the binary archive with owner-only permissions and rejects existing paths. For `backups.import`, select a local archive, inspect the destination panel and type the action ID to restore it. An import can revoke the current session.
+For `backups.export`, enter a new local destination. The TUI saves the binary archive with owner-only permissions and rejects existing paths. For `backups.import`, select a local archive, inspect the destination panel and type the action ID to restore it. After logout, session expiry or a restore that revokes the session, the result stays on screen. Press `a` for the public actions or reopen the TUI to sign in again.
 
 ## Local verification
 
@@ -47,7 +47,7 @@ From a checkout with the frontend built, run the model tests and the PTY interac
 
 ```sh
 go test ./internal/paneltui
-go test -run 'Test(Panel|Setup)TUIUnderPTY' ./cmd/boxctl
+go test -run 'UnderPTY$' ./cmd/boxctl
 ```
 
-The PTY tests start the normal CLI entry point in a child process, send terminal keystrokes, read the rendered screen and check the resulting HTTP requests. They cover first-run initialization, password login, streaming, filtering, confirmation, cancellation and HTTP errors against loopback fixtures.
+The PTY tests start the normal CLI entry point in a child process, send terminal keystrokes, read the rendered screen and check the resulting HTTP requests. They cover first-run initialization, password handling, streaming, filters, confirmation, multiline input, logout and session expiry against loopback fixtures.

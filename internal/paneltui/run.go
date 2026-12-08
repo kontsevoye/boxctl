@@ -22,7 +22,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	var err error
 	if passwordless {
 		c, err = panelclient.New(origin)
-		actions = slices.DeleteFunc(actions, func(a panelclient.Action) bool { return !strings.HasPrefix(a.ID, "setup.") && a.ID != "auth.passkey" })
+		actions = publicActions(actions)
 	} else {
 		c, err = panelclient.FromEnv(ctx)
 	}
@@ -36,4 +36,10 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run()
 	return err
+}
+
+func publicActions(actions []panelclient.Action) []panelclient.Action {
+	return slices.DeleteFunc(actions, func(a panelclient.Action) bool {
+		return !strings.HasPrefix(a.ID, "setup.") && a.ID != "auth.passkey"
+	})
 }
