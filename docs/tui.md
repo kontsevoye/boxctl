@@ -1,6 +1,6 @@
 # Terminal panel
 
-Run `boxctl tui` in a terminal to operate a remote panel. Set `BOXCTL_URL` to the panel origin and `BOXCTL_PASSWORD_FILE` to a regular file containing the administrator password, readable only by its owner. The URL can use HTTPS or a loopback HTTP address for an SSH tunnel.
+Run `boxctl tui` in a terminal to operate a remote panel. Set `BOXCTL_URL` to the panel origin and `BOXCTL_PASSWORD_FILE` to a regular file containing the administrator password, readable only by its owner. The URL can use HTTPS or a loopback HTTP address for an SSH tunnel. For a private certificate authority, set `BOXCTL_CA_FILE` to its PEM file.
 
 ```sh
 export BOXCTL_URL=https://panel.example.org
@@ -8,7 +8,7 @@ export BOXCTL_PASSWORD_FILE="$HOME/.config/boxctl/admin-password"
 boxctl tui
 ```
 
-With the password file unset, the TUI opens first-run setup status and offers `setup.initialize`. After creating the administrator, set the password file and reopen the TUI for full access. Passkey sign-in uses the panel's `/login` page. Enrollment uses `/settings?section=passkeys` on the same origin. Use `passkeys.list` and `passkeys.delete` in the terminal to manage existing credentials.
+With the password file unset, the TUI opens first-run setup status and offers `setup.initialize` and `auth.passkey`. After creating the administrator, set the password file and reopen the TUI for full access. Open `auth.passkey` or `passkeys.register` to get the panel link for sign-in or enrollment. Complete the authenticator prompt in the browser on that origin. Use `passkeys.list` and `passkeys.delete` in the terminal to manage existing credentials.
 
 ## Navigation
 
@@ -35,7 +35,7 @@ While typing in a filter, Enter or Esc returns to navigation with the filter app
 
 The action list comes from the same catalog as the remote CLI. Required parameters carry an asterisk. JSON body fields show examples as placeholders. Only values you enter are sent. The **Full JSON body** field also accepts a complete JSON object or `@path/to/request.json`. Use it for multiline configuration, explicit empty strings, nested settings and engine-specific rules. For example, to edit one configuration rule, read `rules.configured` first and enter the returned revision and zero-based rule index into `rules.update`.
 
-For a filtered connections view, open `connections.current`, enter a site or client filter, and press Ctrl+S. Use `w` on the result to follow the filtered snapshots. `connections.closed` shows closures observed during the sampling window. Dashboard and connection streams replace the displayed snapshot. Log streams show the most recent 200 events, newest first. Leaving a watch cancels the subscription.
+For a filtered connections view, open `connections.current`, enter a site or client filter, and press Ctrl+S. Use `w` on the result to follow the filtered snapshots. `connections.closed` shows the recent closures returned by the panel. The sample count controls how many snapshots the client observes before displaying the last one. Dashboard and connection streams replace the displayed snapshot. Log streams show the most recent 200 events, newest first. Leaving a watch cancels the subscription.
 
 Writes open a review showing the method, route and supplied values. Destructive actions require the **exact action ID** followed by Enter. `connections.close` takes one core connection ID. `connections.close-all` closes the active core's connections. `connections.reset-router` also resets router-wide conntrack and has its own confirmation. A partial failure displays the returned details alongside the error. After an interrupted mutation, inspect the current panel state before retrying.
 

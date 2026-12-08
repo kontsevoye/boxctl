@@ -132,7 +132,14 @@ func (m *model) submit() tea.Cmd {
 	return m.execute(false)
 }
 
-func (m *model) isRead() bool { return m.action.Method == "GET" || m.action.Method == "HEAD" }
+func (m *model) isRead() bool {
+	switch m.action.Method {
+	case "GET", "HEAD", "BROWSER":
+		return true
+	default:
+		return false
+	}
+}
 
 func (m *model) needsID() bool {
 	return m.action.Confirm || m.action.Method == "DELETE"

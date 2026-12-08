@@ -65,6 +65,12 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/status":
 			fmt.Fprint(w, `{"data":{"healthy":true,"version":"pty-fixture","core":{"name":"mihomo","state":"running"},"restartRequired":true}}`)
+		case "GET /api/v1/backups/export":
+			if r.URL.Query().Get("includeProviderCaches") != "true" {
+				t.Error("missing component selection")
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte{0, 1, 2})
 		case "GET /api/v1/core/dashboard":
 			fmt.Fprint(w, `{"data":{"mode":"rule","traffic":"dashboard-snapshot"}}`)
 		case "GET /api/v1/core/dashboard/stream":
@@ -107,6 +113,18 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 
 	wait("mihomo running")
 	wait("restart required")
+	send("a")
+	openAction("passkeys.register")
+	wait(server.URL + "/settings?section=passkeys")
+	send("a")
+	openAction("backups.export")
+	wait("Form   backups.export")
+	archive := filepath.Join(t.TempDir(), "export.bin")
+	send("\ttrue\t\t" + archive + "\x13")
+	wait("Saved 3 bytes")
+	if data, err := os.ReadFile(archive); err != nil || string(data) != "\x00\x01\x02" {
+		t.Fatalf("export: %v, %v", data, err)
+	}
 	send("a")
 	openAction("dashboard.get")
 	wait("dashboard-snapshot")
@@ -174,7 +192,7 @@ func panelTerminal(t *testing.T, origin, password string) (wait func(string), se
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPanelTUIUnderPTY$")
-	cmd.Env = append(os.Environ(), "BOXCTL_PTY_CHILD=1", "BOXCTL_URL="+origin, "BOXCTL_PASSWORD_FILE="+password, "TERM=xterm-256color")
+	cmd.Env = append(os.Environ(), "BOXCTL_PTY_CHILD=1", "BOXCTL_URL="+origin, "BOXCTL_PASSWORD_FILE="+password, "BOXCTL_CA_FILE=", "TERM=xterm-256color")
 	const cols, rows = 100, 24
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
@@ -255,8 +273,12 @@ func TestSetupTUIUnderPTY(t *testing.T) {
 	wait, send, quit := panelTerminal(t, server.URL, "")
 	wait("Status   setup.status")
 	send("a")
-	wait("Actions   2 of 2")
-	send("/setup.initialize\r\r")
+	wait("Actions   3 of 3")
+	send("/auth.passkey\r\r")
+	wait(server.URL + "/login")
+	send("a")
+	wait("Actions   ")
+	send("/\x15setup.initialize\r\r")
 	wait("Form   setup.initialize")
 	send("private-bootstrap\x13")
 	wait("Review   setup.initialize")
