@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/kontsevoye/boxctl/internal/panelclient"
 )
 
 // Remote strings and pasted form values must never become terminal commands.
@@ -232,21 +233,12 @@ func summarizeReset(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	var report struct{ Core, Conntrack, Offload json.RawMessage }
-	_ = json.Unmarshal([]byte(raw), &report)
-	outcome := func(field json.RawMessage) string {
-		var value string
-		switch {
-		case len(field) == 0:
-			return "unreported"
-		case json.Unmarshal(field, &value) != nil:
-			return "invalid value"
-		case value == "":
-			return "unreported"
-		}
+	report, _ := panelclient.ParseRouterReset(json.RawMessage(raw))
+	outcome := func(value string) string {
 		return ansi.Truncate(strings.ReplaceAll(plain(value), "\n", " "), 24, "…")
 	}
-	return "Core " + outcome(report.Core) + " · Conntrack " + outcome(report.Conntrack) + " · Offload " + outcome(report.Offload)
+	return "Reported status " + outcome(report.Status) + " · Core " + outcome(report.Core) +
+		" · Conntrack " + outcome(report.Conntrack) + " · Offload " + outcome(report.Offload)
 }
 
 func summarizeStatus(raw string) string {

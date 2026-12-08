@@ -394,3 +394,31 @@ func TestRouterResetReportUnderPTY(t *testing.T) {
 		})
 	}
 }
+
+func TestAmbiguousResetUnderPTY(t *testing.T) {
+	for _, key := range []string{"offload", "OFFLOAD"} {
+		t.Run(key, func(t *testing.T) {
+			var calls atomic.Int32
+			wait, send, quit := reviewTerminalAtWidth(t, 40, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != "POST" || r.URL.Path != "/api/v1/router/connections/reset" {
+					t.Error("unexpected request during reset review")
+				}
+				fmt.Fprintf(w, `{"data":{"status":"complete","core":"closed","conntrack":"flushed","offload":"failed","%s":"retired"}}`, key)
+			})
+			send("a")
+			wait("Actions   ")
+			send("/connections.reset-router\r\r")
+			wait("Review   connections")
+			send("connections.reset-router\r")
+			wait("Request failed   connections")
+			wait("Offload ambiguous")
+			wait(`"offload": "failed"`)
+			wait(`"` + key + `": "retired"`)
+			quit()
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("confirmed reset sent %d requests", got)
+			}
+		})
+	}
+}

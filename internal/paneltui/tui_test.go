@@ -227,8 +227,8 @@ func TestSessionRevocationOutcomes(t *testing.T) {
 
 func TestMalformedResetReportStaysVisible(t *testing.T) {
 	for _, test := range []struct{ raw, summary string }{
-		{"null", "Core unreported · Conntrack unreported · Offload unreported"},
-		{`{"core":"closed","conntrack":"flushed","offload":true}`, "Core closed · Conntrack flushed · Offload invalid value"},
+		{"null", "Reported status unreported · Core unreported · Conntrack unreported · Offload unreported"},
+		{`{"core":"closed","conntrack":"flushed","offload":true}`, "Reported status unreported · Core closed · Conntrack flushed · Offload invalid"},
 	} {
 		m := newModel(t.Context(), stubClient{run: func(string, panelclient.Input) (json.RawMessage, error) {
 			return json.RawMessage(test.raw), errors.New("unconfirmed reset")
