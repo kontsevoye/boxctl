@@ -869,6 +869,7 @@ type ConvertedRuleService interface {
 }
 
 type Services struct {
+	Diagnostics           DiagnosticService
 	ConvertedRules        ConvertedRuleService
 	Credentials           CredentialService
 	AdminSetup            AdminSetupService

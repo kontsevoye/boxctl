@@ -673,6 +673,22 @@ func (actions *Actions) Doctor(ctx context.Context, options cli.DoctorOptions) e
 	if err != nil {
 		return err
 	}
+	report := actions.inspectDoctor(ctx, root)
+	if options.JSON {
+		err = json.NewEncoder(actions.out).Encode(report)
+	} else {
+		err = writeDoctorText(actions.out, report)
+	}
+	if err != nil {
+		return err
+	}
+	if report.Healthy() {
+		return nil
+	}
+	return &DoctorError{Failures: report.failureCount()}
+}
+
+func (actions *Actions) inspectDoctor(ctx context.Context, root string) DoctorReport {
 	report := DoctorReport{Version: buildinfo.Version, Root: root, CheckedAt: actions.now().UTC()}
 	platform, platformErr := actions.probePlatform(ctx, actions.runner)
 	report.Platform = platform
@@ -712,18 +728,7 @@ func (actions *Actions) Doctor(ctx context.Context, options cli.DoctorOptions) e
 			}
 		}
 	}
-	if options.JSON {
-		err = json.NewEncoder(actions.out).Encode(report)
-	} else {
-		err = writeDoctorText(actions.out, report)
-	}
-	if err != nil {
-		return err
-	}
-	if report.Healthy() {
-		return nil
-	}
-	return &DoctorError{Failures: report.failureCount()}
+	return report
 }
 
 func doctorMihomo(report *DoctorReport, layout state.Layout) {
@@ -1215,6 +1220,11 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		Lifecycle: lifecycle, Profiles: mihomoPreparer.Profiles, Control: host, Host: host,
 		Revisions: profilesService.Revisions, Switcher: switcher, StartedAt: time.Now().UTC(), ManagerUpdates: managerUpdates,
 	}}
+	diagnostics := &remoteDiagnostics{root: root, actions: NewActions(ActionOptions{Runner: runner})}
+	if !options.NoCore && !options.NoGateway {
+		diagnostics.gateway = openWrtActivation
+	}
+	services.Diagnostics = diagnostics
 	services.Engines = &EngineCatalogService{
 		Layout: layout, Profiles: mihomoPreparer.Profiles, Lifecycle: lifecycle, Host: host,
 		SingBoxVersion: singBoxDriver.Version,

@@ -312,6 +312,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/settings/passkeys", s.handlePasskeys)
 	s.mux.HandleFunc("/api/v1/settings/passkeys/register/begin", s.handlePasskeyRegistrationBegin)
 	s.mux.HandleFunc("/api/v1/settings/passkeys/register/finish", s.handlePasskeyRegistrationFinish)
+	s.mux.HandleFunc("/api/v1/diagnostics/doctor", s.handleDoctor)
+	s.mux.HandleFunc("/api/v1/diagnostics/firewall", s.handleFirewallDiagnostics)
 	s.mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("/api/v1/engines", s.handleEngines)
 	s.mux.HandleFunc("/api/v1/engines/", s.handleEngineRoute)
