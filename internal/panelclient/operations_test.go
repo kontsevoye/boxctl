@@ -414,3 +414,36 @@ func TestProtectedFileOriginBinding(t *testing.T) {
 		t.Fatal("credential was not restricted to its configured origin")
 	}
 }
+
+func TestResetRequiresExplicitEvidenceForAllComponents(t *testing.T) {
+	for _, tc := range []struct {
+		report  string
+		success bool
+	}{
+		{`{"status":"complete","core":"closed","conntrack":"flushed","offload":"none"}`, true},
+		{`{"status":"complete","core":"closed","conntrack":"flushed","offload":"retired"}`, true},
+		{`{"status":"complete","core":"closed","conntrack":"flushed"}`, false},
+		{`{"status":"complete","core":"closed","conntrack":"flushed","offload":"unknown"}`, false},
+		{`{"status":"complete","core":"closed","conntrack":"flushed","offload":true}`, false},
+		{`{"status":"complete","core":"unavailable","conntrack":"flushed","offload":"none"}`, false},
+		{`{"status":"complete","core":"closed","conntrack":"failed","offload":"retired"}`, false},
+		{`{"status":"partial","core":"closed","conntrack":"flushed","offload":"retired"}`, false},
+		{`null`, false},
+	} {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if r.Method != "POST" || r.URL.Path != "/api/v1/router/connections/reset" {
+				t.Error("unexpected reset request")
+			}
+			_, _ = w.Write([]byte(`{"data":` + tc.report + `}`))
+		}))
+		c, err := pc.New(server.URL)
+		requireOK(t, err)
+		got, err := c.Run(t.Context(), "connections.reset-router", pc.Input{Confirm: true})
+		server.Close()
+		if (err == nil) != tc.success || string(got) != tc.report || calls != 1 {
+			t.Fatalf("report=%s result=%s error=%v calls=%d", tc.report, got, err, calls)
+		}
+	}
+}

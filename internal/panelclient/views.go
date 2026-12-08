@@ -93,25 +93,27 @@ func project(id string, p map[string]string, data json.RawMessage) (json.RawMess
 			}
 		}
 		return json.Marshal(out)
-	case "connections.reset-router", "config.validate", "profiles.validate", "diagnostics.doctor", "diagnostics.firewall":
+	case "connections.reset-router":
+		var r struct{ Status, Core, Conntrack, Offload string }
+		if err := json.Unmarshal(data, &r); err != nil {
+			return data, errors.New("invalid router connection reset report")
+		}
+		if r.Offload == "failed" {
+			return data, fmt.Errorf("router connection reset status %q: offload retirement failed", r.Status)
+		}
+		if r.Status != "complete" || r.Core != "closed" || r.Conntrack != "flushed" || (r.Offload != "retired" && r.Offload != "none") {
+			return data, fmt.Errorf("router connection reset status %q: completion of all components was not confirmed", r.Status)
+		}
+	case "config.validate", "profiles.validate", "diagnostics.doctor", "diagnostics.firewall":
 		var r struct {
-			Status  string
-			Offload string
-			Valid   bool
-			OK      *bool
-			Checks  []struct{ OK bool }
+			Valid  bool
+			OK     *bool
+			Checks []struct{ OK bool }
 		}
 		if err := json.Unmarshal(data, &r); err != nil {
 			return nil, err
 		}
 		switch id {
-		case "connections.reset-router":
-			if r.Offload == "failed" {
-				return data, fmt.Errorf("router connection reset status %q: offload retirement failed", r.Status)
-			}
-			if r.Status != "complete" {
-				return data, fmt.Errorf("router connection reset status %q", r.Status)
-			}
 		case "diagnostics.firewall":
 			if r.OK == nil || !*r.OK {
 				return data, errors.New("firewall diagnostics reported a failure")
