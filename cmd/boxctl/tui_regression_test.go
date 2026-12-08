@@ -317,3 +317,48 @@ func TestClipboardOrderingUnderPTY(t *testing.T) {
 	}
 	quit()
 }
+
+func TestRouterResetReportUnderPTY(t *testing.T) {
+	for _, test := range []struct{ status, core, conntrack, offload string }{
+		{"complete", "closed", "flushed", "retired"},
+		{"complete", "closed", "flushed", "none"},
+		{"partial", "unavailable", "flushed", "retired"},
+		{"failed", "failed", "failed", "failed"},
+	} {
+		t.Run(test.status+"-"+test.offload, func(t *testing.T) {
+			wait, send, quit := reviewTerminal(t, func(w http.ResponseWriter, r *http.Request) {
+				var body struct{ Confirm bool }
+				if r.Method != "POST" || r.URL.Path != "/api/v1/router/connections/reset" || json.NewDecoder(r.Body).Decode(&body) != nil || !body.Confirm {
+					t.Error("expected an explicitly confirmed router reset")
+					w.WriteHeader(400)
+					return
+				}
+				report := map[string]string{"status": test.status, "core": test.core, "conntrack": test.conntrack, "offload": test.offload}
+				if err := json.NewEncoder(w).Encode(map[string]any{"data": report}); err != nil {
+					t.Error(err)
+				}
+			})
+			send("a")
+			wait("Actions   ")
+			send("/connections.reset-router\r\r")
+			wait("Review   connections.reset-router")
+			send("connections.reset-router\r")
+			title := "Result"
+			if test.status != "complete" {
+				title = "Request failed"
+			}
+			wait(title + "   connections.reset-router")
+			wait(`"status": "` + test.status + `"`)
+			wait(`"core": "` + test.core + `"`)
+			wait(`"conntrack": "` + test.conntrack + `"`)
+			wait(`"offload": "` + test.offload + `"`)
+			// A line filter can narrow the JSON while all outcomes remain above it.
+			if test.status == "complete" {
+				send("/core\r")
+				wait("Filter: core")
+			}
+			wait("Core " + test.core + " · Conntrack " + test.conntrack + " · Offload " + test.offload)
+			quit()
+		})
+	}
+}

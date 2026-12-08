@@ -37,7 +37,17 @@ The action list comes from the same catalog as the remote CLI. Required paramete
 
 For a filtered connections view, open `connections.current`, enter a site or client filter, and press Ctrl+S. Use `w` on the result to follow the filtered snapshots. `connections.closed` shows the recent closures returned by the panel. The sample count controls how many snapshots the client observes before displaying the last one. Dashboard and connection streams replace the displayed snapshot. Log streams show the most recent 200 events, newest first. Leaving a watch cancels the subscription.
 
-Writes open a review showing the method, route and supplied values. Destructive actions require the **exact action ID** followed by Enter. `connections.close` takes one core connection ID. `connections.close-all` closes the active core's connections. `connections.reset-router` also resets router-wide conntrack and has its own confirmation. A failure clears the line filter and displays the error and all returned details. Passwords, write-only source URLs, share links and subscription headers are masked in secret-bearing editors and request reviews. After an interrupted mutation, inspect the current panel state before retrying.
+Writes open a review showing the method, route and supplied values. Destructive actions require the **exact action ID** followed by Enter. `connections.close` takes one core connection ID. `connections.close-all` closes the active core's connections. `connections.reset-router` also resets router-wide conntrack and has its own confirmation.
+
+A failure clears the line filter and displays the error and all returned details. Passwords, write-only source URLs, share links and subscription headers are masked in secret-bearing editors and request reviews. After an interrupted mutation, inspect the current panel state before retrying.
+
+A confirmed router reset reports `status`, `core`, `conntrack` and `offload`. The summary keeps all three component outcomes visible while you filter a successful response. Partial and failed resets show the summary and the full, unfiltered response. The example below shows that the core closed its connections and the kernel acknowledged the conntrack flush, but retiring the offloaded forwarding state failed.
+
+```json
+{"status":"partial","core":"closed","conntrack":"flushed","offload":"failed"}
+```
+
+The `offload` field reports `retired` when the panel verifies retirement, or `none` when it finds no flowtable to retire. A failed retirement prevents a complete result. Clients can immediately establish new connections after a reset.
 
 For `backups.export`, enter a new local destination. The TUI saves the binary archive with owner-only permissions and rejects existing paths. For `backups.import`, select a local archive, inspect the destination panel and type the action ID to restore it. After logout, session expiry or a restore that revokes the session, the result stays on screen. Press `a` for the public actions or reopen the TUI to sign in again.
 

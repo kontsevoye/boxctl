@@ -86,7 +86,7 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&confirm); err != nil || !confirm.Confirm {
 				t.Error("missing router reset confirmation")
 			}
-			fmt.Fprint(w, `{"data":{"reset":"router-fixture","status":"partial"}}`)
+			fmt.Fprint(w, `{"data":{"status":"partial","core":"closed","conntrack":"flushed","offload":"failed"}}`)
 		case "PUT /api/v1/core/proxies":
 			var v struct{ Group, Proxy string }
 			if err := json.NewDecoder(r.Body).Decode(&v); err != nil || v.Group != "group-one" || v.Proxy != "proxy-two" {
@@ -161,7 +161,11 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 	openAction("connections.reset-router")
 	wait("Review   connections.reset-router")
 	send("connections.reset-router\r")
-	wait("router-fixture")
+	wait("Request failed   connections.reset-router")
+	wait(`"status": "partial"`)
+	wait(`"core": "closed"`)
+	wait(`"conntrack": "flushed"`)
+	wait(`"offload": "failed"`)
 
 	send("a")
 	openAction("groups.select")

@@ -118,9 +118,9 @@ func (m *model) View() tea.View {
 		sub = m.action.Description
 		if m.action.ID == m.status.ID {
 			title = "Status   " + m.action.ID
-			if m.statusSummary != "" {
-				sub = m.statusSummary
-			}
+		}
+		if m.summary != "" {
+			sub = m.summary
 		}
 		if m.failed {
 			title = "Request failed   " + m.action.ID
@@ -208,6 +208,27 @@ func (m *model) submitLabel() string {
 		return "Run"
 	}
 	return "Review request"
+}
+
+// Keep the panel's reset outcomes visible even when the response is filtered.
+// A request that never reached the panel has no component outcomes to display.
+func summarizeReset(raw string) string {
+	var r struct{ Core, Conntrack, Offload string }
+	if json.Unmarshal([]byte(raw), &r) != nil {
+		return ""
+	}
+	var parts []string
+	if r.Core != "" {
+		parts = append(parts, "Core "+r.Core)
+	}
+	if r.Conntrack != "" {
+		parts = append(parts, "Conntrack "+r.Conntrack)
+	}
+	if r.Offload != "" {
+		parts = append(parts, "Offload "+r.Offload)
+	}
+	line := plain(strings.Join(parts, " · "))
+	return strings.ReplaceAll(line, "\n", " ")
 }
 
 func summarizeStatus(raw string) string {
