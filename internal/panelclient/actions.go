@@ -86,7 +86,7 @@ var catalog = []Action{
 	action("rules.converted", "GET", "/converted-rules", "Inspect rule conversion status and errors", "", ""),
 	action("rule-lists.list", "GET", "/rule-lists", "List local rule lists", "engine", ""),
 	action("rule-lists.get", "GET", "/rule-lists/{id}", "Read a rule list and revision", "id!", ""),
-	action("rule-lists.create", "POST", "/rule-lists", "Create a rule list", "", "{\"name\":\"Local\",\"format\":\"domain\",\"enabled\":true,\"content\":\"example.org\"}"),
+	action("rule-lists.create", "POST", "/rule-lists", "Create a rule list", "", "{\"name\":\"local\",\"format\":\"text\",\"enabled\":true,\"content\":\"example.org\"}"),
 	action("rule-lists.update", "PATCH", "/rule-lists/{id}", "Edit content, format, name or enabled state", "id! revision!", "{\"enabled\":true}"),
 	action("rule-lists.delete", "DELETE!", "/rule-lists/{id}", "Delete the specified revision", "id! revision!", ""),
 	action("rule-lists.attach", "POST", "/rule-lists/{id}/config", "Add the list as a provider in configuration", "id!", ""),
