@@ -124,7 +124,7 @@ func (m *model) submit() tea.Cmd {
 	}
 	m.request = r
 	m.message = ""
-	if len(m.action.Example) > 0 && (len(r.in.Body) == 0 || strings.TrimSpace(string(r.in.Body))[0] != '{') {
+	if len(m.action.Example) > 0 && !usesPasswordFile(m.action.ID, r.in) && !strings.HasPrefix(strings.TrimSpace(string(r.in.Body)), "{") {
 		m.message = "Enter body fields or a full JSON object."
 		return nil
 	}
@@ -604,6 +604,8 @@ func (m *model) reviewText() string {
 	}
 	if len(m.request.in.Body) > 0 {
 		lines = append(lines, reviewBody(m.request.in.Body))
+	} else if usesPasswordFile(m.action.ID, m.request.in) {
+		lines = append(lines, "Password from BOXCTL_PASSWORD_FILE")
 	}
 	return plain(strings.Join(lines, "\n"))
 }

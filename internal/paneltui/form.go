@@ -74,6 +74,9 @@ func fieldsFor(a panelclient.Action, width int) []field {
 		if values := paramHints[name]; values != "" {
 			hint = values
 		}
+		if a.ID == "passkeys.delete" && name == "id" {
+			hint = "ID from passkeys.list, or supply a full JSON body"
+		}
 		add(param, name, hint, needed, nil)
 	}
 	switch a.ID {
@@ -93,10 +96,16 @@ func fieldsFor(a panelclient.Action, width int) []field {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
+				if a.ID == "passkeys.delete" && k == "id" {
+					continue // The same target is already editable as a parameter.
+				}
 				hint := string(props[k])
 				var str string
 				if json.Unmarshal(props[k], &str) == nil && str != "" {
 					hint = str
+				}
+				if k == "password" && os.Getenv("BOXCTL_PASSWORD_FILE") != "" {
+					hint = "leave blank to read BOXCTL_PASSWORD_FILE"
 				}
 				add(property, k, hint, false, props[k])
 			}
@@ -148,8 +157,17 @@ func collect(a panelclient.Action, fields []field) (request, error) {
 			}
 		}
 	}
-	if a.ID == "passkeys.delete" && r.in.Params["id"] != "" && (raw != "" || len(props) != 0) {
-		return r, errors.New("use the id parameter with the password file or enter a full request body")
+	if a.ID == "passkeys.delete" {
+		id := r.in.Params["id"]
+		switch {
+		case raw != "" && id != "":
+			return r, errors.New("clear the id field to use a full JSON body")
+		case raw == "" && id == "":
+			return r, errors.New("enter a passkey id or a full JSON body")
+		case id != "" && len(props) > 0:
+			props["id"], _ = json.Marshal(id)
+			delete(r.in.Params, "id")
+		}
 	}
 	if raw != "" && len(props) > 0 {
 		return r, errors.New("use either individual body fields or a full JSON body")
@@ -170,6 +188,11 @@ func collect(a panelclient.Action, fields []field) (request, error) {
 		return r, errors.New("invalid JSON body")
 	}
 	return r, nil
+}
+
+func usesPasswordFile(id string, in panelclient.Input) bool {
+	return (id == "passkeys.delete" || id == "setup.initialize") &&
+		len(in.Body) == 0 && os.Getenv("BOXCTL_PASSWORD_FILE") != ""
 }
 
 func readRegular(path string, limit int64) ([]byte, error) {

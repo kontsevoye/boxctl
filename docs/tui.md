@@ -8,7 +8,9 @@ export BOXCTL_PASSWORD_FILE="$HOME/.config/boxctl/admin-password"
 boxctl tui
 ```
 
-With the password file unset, the TUI opens first-run setup status and offers `setup.initialize` and `auth.passkey`. After creating the administrator, set the password file and reopen the TUI for full access. Open `auth.passkey` or `passkeys.register` to get the panel link for sign-in or enrollment. Complete the authenticator prompt in the browser on that origin. Use `passkeys.list` and `passkeys.delete` in the terminal to manage existing credentials.
+A fresh panel opens on setup status. With `BOXCTL_PASSWORD_FILE` set, open `setup.initialize`, leave the password blank, press Ctrl+S and confirm the action ID. The panel client reads the file again when you confirm. Without a file, enter a password or supply a full JSON request. Reopen the TUI with the administrator password file to sign in. An initialized panel rejects an incorrect password.
+
+Open `auth.passkey` or `passkeys.register` to get the panel link for browser sign-in or enrollment. To remove a credential, copy its ID from `passkeys.list` into `passkeys.delete`. Leave the password blank to use the configured file, or enter a password in the masked field. You can also leave both fields blank and supply a complete JSON object containing `id` and `password`. For both setup and passkey removal, an `@file` containing the JSON request must be an owner-private regular file (mode 0600 or 0400).
 
 ## Navigation
 
@@ -33,7 +35,7 @@ While typing in a filter, Enter or Esc returns to navigation with the filter app
 
 ## Requests and results
 
-The action list comes from the same catalog as the remote CLI. Required parameters carry an asterisk. JSON body fields show examples as placeholders. Only values you enter are sent. The **Full JSON body** field also accepts a complete JSON object or `@path/to/request.json`. For multiline or tab-indented content, use `@file`. Single-line form editors reject a paste containing line breaks or tabs. Edit the affected field or clear it with Ctrl+U before submitting. When Ctrl+V reads the clipboard, the form holds focus until the read finishes. Esc cancels the form. Use the full JSON body for explicit empty strings, nested settings and engine-specific rules. For example, to edit one configuration rule, read `rules.configured` first and enter the returned revision and zero-based rule index into `rules.update`.
+The action list comes from the same catalog as the remote CLI. Required parameters carry an asterisk. JSON body fields show examples as placeholders. Examples remain placeholders until you enter a value. The **Full JSON body** field also accepts a complete JSON object or `@path/to/request.json`. For multiline or tab-indented content, use `@file`. Single-line form editors reject a paste containing line breaks or tabs. Edit the affected field or clear it with Ctrl+U before submitting. When Ctrl+V reads the clipboard, the form holds focus until the read finishes. Esc cancels the form. Use the full JSON body for explicit empty strings, nested settings and engine-specific rules. For example, to edit one configuration rule, read `rules.configured` first and enter the returned revision and zero-based rule index into `rules.update`.
 
 For a filtered connections view, open `connections.current`, enter a site or client filter, and press Ctrl+S. Use `w` on the result to follow the filtered snapshots. `connections.closed` shows the recent closures returned by the panel. The sample count controls how many snapshots the client observes before displaying the last one. Dashboard and connection streams replace the displayed snapshot. Log streams show the most recent 200 events, newest first. Leaving a watch cancels the subscription.
 
