@@ -47,10 +47,12 @@ install -d -m 700 "$HOME/.config/boxctl"
 ```
 
 The credential can also be provisioned by a secret manager as a regular
-0400 or 0600 file containing the existing panel password on one line. Each
+0400 or 0600 file owned by the account running boxctl. Store the existing
+administrator password on one line, or choose the initial password for a
+fresh manager. Each authenticated
 CLI process logs in once at `POST /api/v1/auth/login`, retains its issued
 cookie in memory, and sends the session CSRF token on writes. A scheduled
-job needs only the executable and these environment variables. No cookie,
+job needs only the executable, these environment variables and the provisioned files. No cookie,
 password or CSRF token belongs in its arguments. The manager enforces its
 normal login limits and session expiration.
 
@@ -61,6 +63,36 @@ boxctl panel status warnings
 boxctl panel diagnostics doctor
 boxctl panel connections closed --site example.org
 ```
+
+### First administrator and passkey removal
+
+Provision the origin, trust material and password file above once. For first
+setup by DNS name, the manager must allow the requested setup hostname. Read the
+setup status. When it returns `{"required":true}`, initialize the account using
+the chosen password in the same file, then verify an authenticated session.
+
+```sh
+boxctl panel setup.status
+boxctl panel setup.initialize --confirm
+boxctl panel auth.session
+```
+
+Setup returns `{"required":false}`; repeating it returns HTTP 409. On an
+initialized manager, start with `auth.session`. For passkey removal, select
+the enrolled credential ID from the list and supply it as the only identifier.
+
+```sh
+boxctl panel passkeys.list
+boxctl panel passkeys.delete --id "${PASSKEY_ID:?set the enrolled credential ID}" --confirm
+boxctl panel passkeys.list
+```
+
+The client reads the protected password file again for deletion. The manager
+checks that password under the credential lock alongside the current passkey,
+in addition to checking the session and CSRF token. A successful deletion
+returns `null`. These operations run unattended and require no browser login.
+For MCP use `boxctl mcp stdio --setup` for first setup, then `boxctl mcp stdio`
+for authenticated operations with the same environment. See [MCP](mcp.md).
 
 For a plain HTTP panel reachable through SSH, forward a loopback port to
 the router's **actual listening** address. For example, with the SSH host key
@@ -291,13 +323,13 @@ the connected manager. See [TUI controls](tui.md).
 | Export a backup with selected components | `backups.export` | `GET /backups/export` | includeAdminPassword, includeProviderCaches, includeDashboardUI, output file | Archive as base64 or saved file path and size |
 | Restore a binary backup; sessions may expire | `backups.import` | `POST /backups/import` | filename, **binary input**, **confirm** | Restore, restart, session revocation and warnings |
 | Inspect passkeys and registration availability | `passkeys.list` | `GET /settings/passkeys` | — | Registered credentials, availability, RP ID and limit |
-| Remove a passkey with password verification | `passkeys.delete` | `DELETE /settings/passkeys` | **body**, **confirm** | null |
+| Remove a passkey with fresh password verification | `passkeys.delete` | `DELETE /settings/passkeys` | **id** from list or protected **body**, **confirm** | null |
 | Open the panel login page for an origin-bound passkey ceremony | `auth.passkey` | `BROWSER /login` | — | Browser URL for the origin-bound ceremony |
 | Open panel settings to register a passkey with the browser authenticator | `passkeys.register` | `BROWSER /settings?section=passkeys` | — | Browser URL for the origin-bound ceremony |
 | Inspect the authenticated identity and expiry | `auth.session` | `GET /auth/session` | — | Identity and expiry |
 | End the current panel session | `auth.logout` | `POST /auth/logout` | — | Signed-out state |
 | Check first-run administrator setup | `setup.status` | `GET /setup` | — | Administrator setup requirement |
-| Initialize the first administrator from a protected JSON input | `setup.initialize` | `POST /setup` | **body**, **confirm** | Administrator setup requirement |
+| Initialize the first administrator with the provisioned password | `setup.initialize` | `POST /setup` | credential file or protected body, **confirm** | Administrator setup requirement |
 
 ### Panel controls sharing an action
 

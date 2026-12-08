@@ -257,3 +257,95 @@ func TestClientOriginAndRedirectPolicy(t *testing.T) {
 		t.Fatal("followed redirect")
 	}
 }
+
+func TestCredentialsNeverReturnReflectedRequest(t *testing.T) {
+	const pw = "fixture-reflected-credential"
+	for _, failure := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["password"] != pw {
+				t.Error("expected protected input")
+			}
+			if failure {
+				w.WriteHeader(403)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": pw, "message": pw}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"required": false, "reflected": body}})
+		}))
+		t.Cleanup(server.Close)
+		c, err := pc.New(server.URL)
+		requireOK(t, err)
+		t.Setenv("BOXCTL_URL", server.URL)
+		file := filepath.Join(t.TempDir(), "password")
+		requireOK(t, os.WriteFile(file, []byte(pw), 0600))
+		t.Setenv("BOXCTL_PASSWORD_FILE", file)
+		for _, id := range []string{"setup.initialize", "passkeys.delete", "auth.login"} {
+			var out json.RawMessage
+			in := pc.Input{Confirm: true}
+			if id == "passkeys.delete" {
+				in.Params = map[string]string{"id": "test-key"}
+			}
+			if id == "auth.login" {
+				err = c.Login(t.Context(), pw)
+			} else {
+				out, err = c.Run(t.Context(), id, in)
+			}
+			if strings.Contains(string(out), pw) || err != nil && strings.Contains(err.Error(), pw) {
+				t.Fatalf("%s exposed reflected credential", id)
+			}
+			if err == nil && (failure || string(out) != `{"required":false}`) {
+				t.Fatalf("unexpected credential success for %s", id)
+			}
+		}
+	}
+}
+
+func TestBlankApplyCannotRestartActiveProfile(t *testing.T) {
+	profiles, err := app.NewProfilesService(t.TempDir(), nil)
+	requireOK(t, err)
+	profile := state.ActiveProfile{Engine: "mihomo", Name: "office"}
+	requireOK(t, profiles.Store.Create(t.Context(), profile, []byte("rules: []\n")))
+	requireOK(t, profiles.Store.Activate(t.Context(), profile))
+	var restarts, reloads int
+	configs := &app.ConfigService{
+		Preparer:       &app.ActiveMihomoPreparer{Profiles: profiles.Store},
+		ValidateEngine: func(context.Context, string, []byte) error { return nil },
+		OnChanged:      func(context.Context) (bool, error) { restarts++; return true, nil },
+		OnReload:       func(context.Context) (bool, error) { reloads++; return true, nil },
+	}
+	c := protected(t, web.Services{Profiles: profiles, Config: configs})
+	for _, id := range []string{"config.save", "profiles.save"} {
+		var params map[string]string
+		if id == "profiles.save" {
+			params = map[string]string{"id": "mihomo:office"}
+		}
+		for _, mode := range []string{" ", "reload", "restart", "other"} {
+			var doc web.RawConfigDocument
+			requireOK(t, json.Unmarshal(run(t, c, "config.get", pc.Input{}), &doc))
+			b, _ := json.Marshal(map[string]string{"revision": doc.Revision, "content": doc.Content, "apply": mode})
+			r, err := c.Run(t.Context(), id, pc.Input{Body: b, Params: params})
+			if mode == "other" {
+				var invalid *pc.InputError
+				if !errors.As(err, &invalid) {
+					t.Fatal("accepted invalid apply mode")
+				}
+				continue
+			}
+			requireOK(t, err)
+			var result web.ConfigSaveResult
+			requireOK(t, json.Unmarshal(r, &result))
+			if mode == " " {
+				if result.Apply != "save" || result.Applied || restarts != 0 || reloads != 0 {
+					t.Fatal("blank apply invoked a lifecycle change")
+				}
+			} else if result.Apply != mode {
+				t.Fatalf("explicit mode %s lost", mode)
+			}
+		}
+		if restarts != 1 || reloads != 1 {
+			t.Fatal("explicit apply callbacks missing")
+		}
+		restarts, reloads = 0, 0
+	}
+}

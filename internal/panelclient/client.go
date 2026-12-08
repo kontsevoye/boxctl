@@ -72,17 +72,9 @@ func FromEnv(ctx context.Context) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := os.Getenv("BOXCTL_PASSWORD_FILE")
-	if path == "" {
-		return nil, errors.New("set BOXCTL_PASSWORD_FILE to the administrator password file")
-	}
-	b, err := readInputFile(path, 8192, true)
+	password, err := configuredPassword()
 	if err != nil {
-		return nil, fmt.Errorf("read password file: %w", err)
-	}
-	password := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
-	if password == "" {
-		return nil, errors.New("empty password file")
+		return nil, err
 	}
 	return c, c.Login(ctx, password)
 }
@@ -93,7 +85,7 @@ func (c *Client) Login(ctx context.Context, password string) error {
 	defer cancel()
 	raw, err := c.call(ctx, "POST", "/auth/login", Input{Body: body}, nil)
 	if err != nil {
-		return err
+		return credentialError(err)
 	}
 	var session struct {
 		CSRFToken     string `json:"csrfToken"`
@@ -217,7 +209,15 @@ func (a Action) Validate(in Input) error {
 	if len(in.Body) > 0 && (len(a.Example) == 0 || !json.Valid(in.Body) || bytes.TrimSpace(in.Body)[0] != '{') {
 		return invalid("%s does not accept this JSON body", a.ID)
 	}
-	if len(a.Example) > 0 && len(in.Body) == 0 {
+	if a.ID == "passkeys.delete" {
+		if len(in.Body) == 0 && strings.TrimSpace(in.Params["id"]) == "" {
+			return invalid("passkeys.delete requires --id or a JSON body")
+		}
+		if _, ok := in.Params["id"]; ok && len(in.Body) != 0 {
+			return invalid("use --id or a JSON body for passkeys.delete")
+		}
+	}
+	if len(a.Example) > 0 && len(in.Body) == 0 && a.ID != "setup.initialize" && a.ID != "passkeys.delete" {
 		return invalid("%s requires a JSON object", a.ID)
 	}
 	switch a.ID {
@@ -287,6 +287,8 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 		return json.Marshal(map[string]string{"url": c.origin + path})
 	}
 	switch id {
+	case "setup.initialize", "passkeys.delete":
+		return c.credentialAction(ctx, a, in)
 	case "engines.list":
 		return c.engineList(ctx)
 	case "engines.check", "engines.install":

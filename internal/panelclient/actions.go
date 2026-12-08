@@ -133,13 +133,13 @@ var catalog = []Action{
 	action("backups.export", "GET", "/backups/export", "Export a backup with selected components", "includeAdminPassword includeProviderCaches includeDashboardUI", ""),
 	action("backups.import", "POST!", "/backups/import", "Restore a binary backup; sessions may expire", "filename", ""),
 	action("passkeys.list", "GET", "/settings/passkeys", "Inspect passkeys and registration availability", "", ""),
-	action("passkeys.delete", "DELETE!", "/settings/passkeys", "Remove a passkey with password verification", "", "{\"id\":\"ID\",\"password\":\"\"}"),
+	action("passkeys.delete", "DELETE!", "/settings/passkeys", "Remove a passkey with fresh password verification", "id", "{\"id\":\"ID\",\"password\":\"\"}"),
 	action("auth.passkey", "BROWSER", "/login", "Open the panel login page for an origin-bound passkey ceremony", "", ""),
 	action("passkeys.register", "BROWSER", "/settings?section=passkeys", "Open panel settings to register a passkey with the browser authenticator", "", ""),
 	action("auth.session", "GET", "/auth/session", "Inspect the authenticated identity and expiry", "", ""),
 	action("auth.logout", "POST", "/auth/logout", "End the current panel session", "", ""),
 	action("setup.status", "GET", "/setup", "Check first-run administrator setup", "", ""),
-	action("setup.initialize", "POST!", "/setup", "Initialize the first administrator from a protected JSON input", "", "{\"password\":\"\"}"),
+	action("setup.initialize", "POST!", "/setup", "Initialize the first administrator with the provisioned password", "", "{\"password\":\"\"}"),
 }
 
 func Actions() []Action {
