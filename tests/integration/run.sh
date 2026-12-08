@@ -65,7 +65,8 @@ install -m 0700 "$sing_box" "$input/sing-box"
 cp -R "${script_dir}/guest" "$input/guest"
 cp -R "${script_dir}/fixtures" "$input/fixtures"
 cp -R "${repo_root}/packaging/openwrt/files" "$input/openwrt-files"
-find "$input" -type l -print -quit | grep -q . && die 'staged input contains a symbolic link'
+first_symlink=$(find "$input" -type l -print -quit) || die 'cannot inspect staged input'
+[ -z "$first_symlink" ] || die 'staged input contains a symbolic link'
 
 {
 	printf 'openwrt_sha256=%s\n' "$OPENWRT_SHA256"

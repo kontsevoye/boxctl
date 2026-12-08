@@ -41,7 +41,9 @@ validate_semantic_contract() {
 }
 build_current_mihomo_scenario_components() {
 	local destination=$1 paths_file=$2 staged_path source_path current_openwrt_sha256 mihomo_sha256
-	if find "${script_dir}/fixtures" "${script_dir}/guest" "${repo_root}/packaging/openwrt/files" -type l -print -quit | grep -q .; then
+	local first_symlink
+	first_symlink=$(find "${script_dir}/fixtures" "${script_dir}/guest" "${repo_root}/packaging/openwrt/files" -type l -print -quit) || die 'cannot inspect scenario source tree'
+	if [ -n "$first_symlink" ]; then
 		die 'current Mihomo scenario source tree contains a symbolic link'
 	fi
 	{
