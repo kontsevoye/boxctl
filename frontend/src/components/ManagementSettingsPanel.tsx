@@ -146,7 +146,7 @@ export function ManagementSettingsPanel({ active }: { active: boolean }) {
           <button className="du-btn du-btn-primary du-btn-sm" disabled={blocked || !dirty || Boolean(changedElsewhere)}><Save size={15} aria-hidden="true" />{t(busy ? 'saving' : 'save')}</button>
         </div>
       </div>
-      {draft.saved.restartRequired && !restarting && <div className="du-alert du-alert-warning panel-access-apply" role="status"><span>{t('panelSettingsRestartRequired')}</span><button type="button" className="du-btn du-btn-warning du-btn-sm" disabled={blocked || dirty || Boolean(changedElsewhere)} onClick={() => void apply()}>{t('panelSettingsApply')}</button></div>}
+      {draft.saved.restartRequired && !restarting && <div className="du-alert du-alert-warning panel-access-apply" role="status"><span>{t(draft.saved.captureGuardApplyPending ? 'panelGuardApplyPending' : 'panelSettingsRestartRequired')}</span><button type="button" className="du-btn du-btn-warning du-btn-sm" disabled={blocked || dirty || Boolean(changedElsewhere)} onClick={() => void apply()}>{t('panelSettingsApply')}</button></div>}
       {restarting && <div className="du-alert" role="status">{t('panelSettingsRestarting')}</div>}
       {(restarting || draft.saved.restartRequired) && managementPublicURL(draft.saved.publicOrigin) && <a className="panel-access-link" href={managementPublicURL(draft.saved.publicOrigin)} target="_blank" rel="noreferrer">{t('panelSettingsOpenURL')}<ExternalLink size={14} aria-hidden="true" /><span>{draft.saved.publicOrigin}</span></a>}
       {error && <ErrorPanel error={error} />}

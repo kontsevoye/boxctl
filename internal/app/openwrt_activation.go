@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -114,7 +115,7 @@ func newOpenWrtActivation(root, lockRoot string, runner openwrt.Runner) (*OpenWr
 }
 
 func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engine.PreparedCore) error {
-	enabled, err := activation.gatewayModeEnabled()
+	enabled, err := activation.gatewayModeFor(ctx)
 	if err != nil {
 		return err
 	}
@@ -151,7 +152,7 @@ func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engi
 // Deactivate is deliberately best-effort across both owners: a firewall
 // cleanup failure must not prevent restoration of dnsmasq, and vice versa.
 func (activation *OpenWrtActivation) Deactivate(ctx context.Context, prepared engine.PreparedCore) error {
-	if enabled, err := activation.gatewayModeEnabled(); err == nil && !enabled && !activation.hasGatewayOwnership() {
+	if enabled, err := activation.gatewayModeFor(ctx); err == nil && !enabled && !activation.hasGatewayOwnership() {
 		activation.mu.Lock()
 		activation.lastPlan = nil
 		activation.mu.Unlock()
@@ -188,6 +189,37 @@ func (activation *OpenWrtActivation) Deactivate(ctx context.Context, prepared en
 		}
 		return joined
 	})
+}
+
+type rollbackGatewayKey struct{}
+type rollbackGateway struct{ active *activeGatewayState }
+
+// Settings may already contain the candidate before its restart begins.
+// Snapshot the published plan under the same lock as hotplug reconciliation.
+func (lifecycle *Lifecycle) snapshotRollbackGateway(ctx context.Context) (*rollbackGateway, error) {
+	activation, ok := lifecycle.Activation.(*OpenWrtActivation)
+	if !ok || activation.guard == nil {
+		return nil, nil
+	}
+	snapshot := &rollbackGateway{}
+	err := activation.withTransaction(ctx, false, func() error {
+		active, err := activation.loadActiveGatewayState()
+		if errors.Is(err, fs.ErrNotExist) && activation.lastPlan == nil {
+			return nil // the running generation owned no gateway
+		}
+		if err == nil {
+			snapshot.active = &active
+		}
+		return err
+	})
+	return snapshot, err
+}
+
+func (activation *OpenWrtActivation) gatewayModeFor(ctx context.Context) (bool, error) {
+	if old, _ := ctx.Value(rollbackGatewayKey{}).(*rollbackGateway); old != nil {
+		return old.active != nil, nil
+	}
+	return activation.gatewayModeEnabled()
 }
 
 func (activation *OpenWrtActivation) gatewayModeEnabled() (bool, error) {
@@ -235,6 +267,16 @@ func (activation *OpenWrtActivation) Reconcile(ctx context.Context, _ engine.Pre
 		if err := activation.dns.Apply(ctx, plan, backup); err != nil {
 			return errors.Join(err, activation.rollbackLocked(ctx, plan, backup))
 		}
+		previous := active.Plan
+		if !reflect.DeepEqual(previous, plan) {
+			if err := activation.commitRefreshedGuard(ctx, previous, plan); err != nil {
+				return err
+			}
+			active.Plan = plan
+			if err := activation.saveActiveGatewayState(active); err != nil {
+				return errors.Join(err, activation.protect(ctx, &previous, false))
+			}
+		}
 		copy := plan
 		activation.lastPlan = &copy
 		return nil
@@ -279,7 +321,10 @@ func (activation *OpenWrtActivation) RefreshDynamicCapture(ctx context.Context, 
 		if err := activation.saveActiveGatewayState(active); err != nil {
 			rollbackContext, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 			defer cancel()
-			return errors.Join(err, activation.protect(rollbackContext, &previousPlan, true), activation.gateway.Apply(rollbackContext, previousPlan))
+			if restoreErr := activation.gateway.Apply(rollbackContext, previousPlan); restoreErr != nil {
+				return errors.Join(err, restoreErr) // keep both plans guarded while recovery is incomplete
+			}
+			return errors.Join(err, activation.protect(rollbackContext, &previousPlan, true))
 		}
 		copy := plan
 		activation.lastPlan = &copy
@@ -380,6 +425,11 @@ func (activation *OpenWrtActivation) buildPlan(ctx context.Context, prepared eng
 }
 
 func (activation *OpenWrtActivation) buildPlanAndState(ctx context.Context, prepared engine.PreparedCore) (openwrt.GatewayPlan, activeGatewayState, error) {
+	if old, _ := ctx.Value(rollbackGatewayKey{}).(*rollbackGateway); old != nil && old.active != nil {
+		active := *old.active
+		active.Controller = prepared.Controller
+		return active.Plan, active, nil
+	}
 	settings, err := LoadRuntimeSettings(activation.State)
 	if err != nil {
 		return openwrt.GatewayPlan{}, activeGatewayState{}, err

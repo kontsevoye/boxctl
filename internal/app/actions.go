@@ -455,10 +455,25 @@ func (actions *Actions) firewall(ctx context.Context, action, reportedTUN string
 	if settingsErr != nil {
 		return settingsErr
 	}
-	if settings.OperatingMode == "server" && action != "stop" && action != "guard-off" {
-		return nil
+	if settings.OperatingMode == "server" && action != "stop" && action != "guard-off" && action != "guard-restore" && action != "guard-release" {
+		if action != "diagnose" {
+			return nil
+		}
+		if _, err := settingsStore.Read(activeGatewayStatePath); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 	}
 	switch action {
+	case "guard-release":
+		activation, ok := oneShot.Activation.(*OpenWrtActivation)
+		if !ok {
+			return errors.New("capture guard release requires OpenWrt")
+		}
+		return activation.withTransaction(ctx, false, func() error {
+			return activation.releaseCaptureGuard(ctx)
+		})
 	case "guard-restore":
 		activation, ok := oneShot.Activation.(*OpenWrtActivation)
 		if !ok {
@@ -1240,7 +1255,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 	services.Passkeys = credentials
 	if root == state.DefaultRoot {
 		services.ManagementSettings = &ManagementSettingsService{
-			UCI: openwrt.ManagementUCI{Runner: runner}, State: mihomoPreparer.State, Active: options.ManagementConfig,
+			UCI: openwrt.ManagementUCI{Runner: runner}, State: mihomoPreparer.State, Active: options.ManagementConfig, GuardPending: openWrtActivation.guardApplyPending,
 		}
 	}
 	services.AdminSetup = credentials
@@ -1371,7 +1386,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		services.Core = coreService
 		if !options.NoGateway {
 			services.ResetRouterConnections = func(ctx context.Context) web.RouterResetResult {
-				return resetRouterConnections(ctx, coreService.CloseAllConnections, openwrt.FlushConntrack)
+				return resetRouterConnections(ctx, coreService.CloseAllConnections, openWrtActivation.resetOffload, openwrt.FlushConntrack)
 			}
 		}
 		services.Lifecycle = LifecycleService{Lifecycle: lifecycle}

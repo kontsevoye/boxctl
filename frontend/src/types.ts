@@ -407,4 +407,5 @@ export interface ManagementSettings extends ManagementConfig {
   revision: string
   pendingChanges: boolean
   restartRequired: boolean
+  captureGuardApplyPending?: boolean
 }

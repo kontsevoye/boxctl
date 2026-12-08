@@ -178,10 +178,10 @@ func Execute(ctx context.Context, args []string, streams Streams, actions Action
 		return actions.Serve(ctx, options)
 	case "fw":
 		if len(args) != 2 {
-			return usage("usage: boxctl fw start|stop|update|diagnose|guard-off|guard-restore")
+			return usage("usage: boxctl fw start|stop|update|diagnose|guard-off|guard-restore|guard-release")
 		}
 		switch args[1] {
-		case "start", "stop", "update", "diagnose", "guard-off", "guard-restore":
+		case "start", "stop", "update", "diagnose", "guard-off", "guard-restore", "guard-release":
 			return actions.Firewall(ctx, args[1])
 		default:
 			return usage("unknown firewall action %q", args[1])
@@ -385,7 +385,7 @@ func printRootUsage(w io.Writer) {
 
 Usage:
   boxctl serve [--root PATH] [--listen ADDRESS] [--start-stopped]
-  boxctl fw start|stop|update|diagnose|guard-off|guard-restore
+  boxctl fw start|stop|update|diagnose|guard-off|guard-restore|guard-release
 	  boxctl hotplug wan
 	  boxctl hotplug tun --interface NAME
   boxctl cleanup

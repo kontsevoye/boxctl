@@ -872,6 +872,7 @@ type RouterResetResult struct {
 	Status    string `json:"status"`
 	Core      string `json:"core"`
 	Conntrack string `json:"conntrack"`
+	Offload   string `json:"offload"`
 }
 
 type Services struct {

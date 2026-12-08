@@ -162,6 +162,7 @@ curl -fsS --cookie "$cookie" -H "X-CSRF-Token: $csrf" -H 'Content-Type: applicat
 probe6 delivered rolled-back-selective-v6
 reset >"$out/reset-running.json"
 jq -e '.data.status == "complete"' "$out/reset-running.json" >/dev/null
+sh /mnt/integration-input/guest/router-reset-flows.sh "$out/continuous-reset" "$cookie" "$csrf"
 uci del_list 'firewall.@zone[1].device=bgr-new'
 uci del_list 'firewall.@zone[1].network=guardwan'
 uci del_list 'firewall.@zone[0].network=guardlan'

@@ -208,12 +208,6 @@ if [ "$PREFER_SEAMLESS" = "1" ]; then
 	printf '%s\n' 'falling back to the transactional installer; the managed service will restart'
 fi
 
-# Migrate a live legacy gateway before its old daemon can remove capture.
-# A protection failure must abort before installing rollback traps that stop it.
-if [ "$WAS_RUNNING" = 1 ] && [ -f "$ROOT/.boxctl/active-gateway.json" ]; then
-	BOXCTL_ROOT="$ROOT" "$SOURCE_BINARY" fw guard-restore
-fi
-
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 BACKUP_DIR="/tmp/boxctl-install-${STAMP}-$$"
 mkdir "$BACKUP_DIR"
@@ -245,6 +239,20 @@ restore_file() {
 	esac
 }
 
+GUARD_SNAPSHOT="$ROOT/.boxctl/capture-guard.json"
+GUARD_FRAGMENT=/etc/nftables.d/88-boxctl-capture-guard.nft
+GUARD_MODE=/var/run/boxctl/capture-guard-mode
+RELEASE_CANDIDATE_GUARD=0
+LEGACY_GATEWAY_RUNNING=0
+if [ "$WAS_RUNNING" = 1 ] && [ -f "$ROOT/.boxctl/active-gateway.json" ]; then
+	LEGACY_GATEWAY_RUNNING=1
+fi
+if [ ! -e "$GUARD_SNAPSHOT" ] && [ ! -e "$GUARD_FRAGMENT" ] && ! nft list table inet boxctl_capture_guard >/dev/null 2>&1; then
+	RELEASE_CANDIDATE_GUARD=1
+	cp "$SOURCE_BINARY" "$BACKUP_DIR/candidate"
+	chmod 700 "$BACKUP_DIR/candidate"
+	backup_file guard_mode "$GUARD_MODE"
+fi
 backup_file binary "${ROOT}/bin/boxctl"
 backup_file service "$SERVICE"
 backup_file config "$CONFIG"
@@ -258,6 +266,30 @@ cleanup_backup() {
 		/tmp/boxctl-install-*) rm -rf "$BACKUP_DIR" ;;
 		*) printf 'refusing to remove unexpected backup path: %s\n' "$BACKUP_DIR" >&2 ;;
 	esac
+}
+
+release_candidate_guard() {
+	[ "$RELEASE_CANDIDATE_GUARD" = 1 ] || return 0
+	if [ -e "$GUARD_SNAPSHOT" ] || [ -e "$GUARD_FRAGMENT" ] || nft list table inet boxctl_capture_guard >/dev/null 2>&1; then
+		if [ "$LEGACY_GATEWAY_RUNNING" = 1 ]; then
+			attempts=$SERVICE_TRANSITION_TIMEOUT
+			until [ -s "$ROOT/.boxctl/active-gateway.json" ] && BOXCTL_ROOT="$ROOT" "$BACKUP_DIR/candidate" fw diagnose >/dev/null 2>&1; do
+				[ "$attempts" -gt 0 ] || return 1
+				sleep 1
+				attempts=$((attempts - 1))
+			done
+		fi
+		BOXCTL_ROOT="$ROOT" "$BACKUP_DIR/candidate" fw guard-release || return 1
+	fi
+	restore_file guard_mode "$GUARD_MODE"
+}
+
+finish_rollback_guard() {
+	if release_candidate_guard; then
+		cleanup_backup
+	else
+		printf 'Capture protection recovery needs attention. Restore the previous gateway, then run BOXCTL_ROOT=%s %s/candidate fw guard-release. Backup retained at %s\n' "$ROOT" "$BACKUP_DIR" "$BACKUP_DIR" >&2
+	fi
 }
 
 rollback_on_error() {
@@ -278,9 +310,17 @@ rollback_on_error() {
 	restore_file sysupgrade_keep "$SYSUPGRADE_KEEP" || true
 	if [ "$WAS_ENABLED" = "1" ] && [ -x "$SERVICE" ]; then "$SERVICE" enable || true; fi
 	if [ "$WAS_RUNNING" = "1" ] && [ -x "$SERVICE" ]; then "$SERVICE" start || true; fi
-	cleanup_backup
+	finish_rollback_guard
 	exit "$status"
 }
+
+# Arm before legacy cleanup. A failed preflight leaves the old service live.
+if [ "$LEGACY_GATEWAY_RUNNING" = 1 ]; then
+	if ! BOXCTL_ROOT="$ROOT" "$SOURCE_BINARY" fw guard-restore; then
+		finish_rollback_guard
+		exit 1
+	fi
+fi
 trap rollback_on_error EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT

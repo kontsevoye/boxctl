@@ -72,23 +72,27 @@ ip link set bgr-client netns bgr-client
 ip link set bgr-lan master br-lan
 ip link set bgr-lan up
 ip netns exec bgr-client ip link set lo up
+ip netns exec bgr-client sysctl -qw net.ipv6.conf.bgr-client.accept_ra=0 net.ipv6.conf.bgr-client.autoconf=0
 ip netns exec bgr-client ip link set bgr-client up
 ip netns exec bgr-client ip address add 192.168.111.102/24 dev bgr-client
 ip netns exec bgr-client ip route add default via 192.168.111.1
 ip -6 address add fd41:1::1/64 dev br-lan nodad
 ip netns exec bgr-client ip -6 address add fd41:1::2/64 dev bgr-client nodad
 ip netns exec bgr-client ip -6 route add default via fd41:1::1
+ip netns exec bgr-client ip -6 route replace fd41:2::/64 via fd41:1::1 dev bgr-client src fd41:1::2
 ip link add bgr-wan type veth peer name bgr-origin
 ip link set bgr-origin netns bgr-origin
 ip link set bgr-wan up
 ip address add 192.0.2.1/24 dev bgr-wan
 ip -6 address add fd41:2::1/64 dev bgr-wan nodad
 ip netns exec bgr-origin ip link set lo up
+ip netns exec bgr-origin sysctl -qw net.ipv6.conf.bgr-origin.accept_ra=0 net.ipv6.conf.bgr-origin.autoconf=0
 ip netns exec bgr-origin ip link set bgr-origin up
 ip netns exec bgr-origin ip address add 192.0.2.2/24 dev bgr-origin
 ip netns exec bgr-origin ip -6 address add fd41:2::2/64 dev bgr-origin nodad
 ip netns exec bgr-origin ip route add default via 192.0.2.1
 ip netns exec bgr-origin ip -6 route add default via fd41:2::1
+ip netns exec bgr-origin ip -6 route replace fd41:1::/64 via fd41:2::1 dev bgr-origin src fd41:2::2
 allow_fixture bgr-wan
 sysctl net.ipv6.conf.all.forwarding
 ip -6 route show

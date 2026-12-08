@@ -518,7 +518,7 @@ boxctl serve [--root PATH] [--listen ADDRESS] [--start-stopped]
 boxctl setpass
 boxctl config validate [--engine mihomo|sing-box] [--file PATH]
 boxctl engine install sing-box --file /tmp/sing-box-1.14.0-linux-arm64-musl.tar.gz [--sha256 HEX] [--root PATH]
-boxctl fw start|update|diagnose|stop|guard-off|guard-restore
+boxctl fw start|update|diagnose|stop|guard-off|guard-restore|guard-release
 boxctl doctor [--root PATH] [--json]
 boxctl self-update check [--repo OWNER/REPO] [--root PATH]
 boxctl self-update install [--repo OWNER/REPO] [--no-restart|--full-restart] [--root PATH]

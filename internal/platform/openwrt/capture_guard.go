@@ -21,10 +21,10 @@ func RenderCaptureGuard(plan GatewayPlan, generation int, owner string) (string,
 		prefix += fmt.Sprintf("%d_", generation)
 	}
 	var b strings.Builder
-	renderAddressSet(&b, prefix+"capture4", plan.CaptureCIDRs)
-	renderAddressSet(&b, prefix+"bypass4", plan.BypassCIDRs)
-	renderAddressSet(&b, prefix+"source4", plan.SourceBypassCIDRs)
-	renderAddressSet(&b, prefix+"servers4", plan.ProxyServerCIDRs)
+	renderOwnedAddressSet(&b, prefix+"capture4", plan.CaptureCIDRs, owner)
+	renderOwnedAddressSet(&b, prefix+"bypass4", plan.BypassCIDRs, owner)
+	renderOwnedAddressSet(&b, prefix+"source4", plan.SourceBypassCIDRs, owner)
+	renderOwnedAddressSet(&b, prefix+"servers4", plan.ProxyServerCIDRs, owner)
 	for _, reply := range []bool{false, true} {
 		name, ingress, egress := "original", "iifname", "oifname"
 		src, dst, port := "saddr", "daddr", "dport"
@@ -32,7 +32,7 @@ func RenderCaptureGuard(plan GatewayPlan, generation int, owner string) (string,
 			name, ingress, egress = "reply", "oifname", "iifname"
 			src, dst, port = "daddr", "saddr", "sport"
 		}
-		fmt.Fprintf(&b, "chain %s%s {\n", prefix, name)
+		fmt.Fprintf(&b, "chain %s%s {\ncomment %q\n", prefix, name, owner)
 		renderInterfaceBypass(&b, plan, ingress)
 		if len(plan.IncludeInterfaces) > 0 {
 			fmt.Fprintf(&b, "%s { %s } return\n", egress, quoteStrings(plan.IncludeInterfaces))
@@ -51,7 +51,19 @@ func RenderCaptureGuard(plan GatewayPlan, generation int, owner string) (string,
 		fmt.Fprintf(&b, "iifname %q return\noifname %q return\n", plan.TUNDevice, plan.TUNDevice)
 	}
 	fmt.Fprintf(&b, "meta mark 0x%08x return\nmeta mark & 0x0000ff00 != 0 return\n", plan.LoopMark)
-	fmt.Fprintf(&b, "ct status dnat return\nct direction reply goto %sreply\njump %soriginal\n}\n", prefix, prefix)
+	b.WriteString("ct status dnat return\n")
+	// Loose tracking can pick up an old TCP connection from either side
+	// after a reset. Use the actual interface boundary when it is known.
+	if len(plan.IncludeInterfaces) != 0 {
+		fmt.Fprintf(&b, "jump %soriginal\njump %sreply\n", prefix, prefix)
+	} else {
+		if len(plan.ExcludeInterfaces) != 0 {
+			wan := quoteStrings(plan.ExcludeInterfaces)
+			fmt.Fprintf(&b, "iifname { %s } goto %sreply\noifname { %s } goto %soriginal\n", wan, prefix, wan, prefix)
+		}
+		fmt.Fprintf(&b, "ct direction reply goto %sreply\njump %soriginal\n", prefix, prefix)
+	}
+	b.WriteString("}\n")
 	if plan.InterceptOutput {
 		fmt.Fprintf(&b, "chain %soutput {\ntype filter hook output priority -11; policy accept;\ncomment %q\n", prefix, owner)
 		b.WriteString("ct direction reply return\noifname \"lo\" return\nfib daddr type local return\n")

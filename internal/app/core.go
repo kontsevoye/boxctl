@@ -1200,21 +1200,25 @@ var (
 	_ web.CoreService = (*CoreService)(nil)
 )
 
-func resetRouterConnections(ctx context.Context, closeCore func(context.Context) error, flush func() error) web.RouterResetResult {
-	result := web.RouterResetResult{Core: "closed", Conntrack: "flushed", Status: "complete"}
+func resetRouterConnections(ctx context.Context, closeCore func(context.Context) error, retireOffload func(context.Context) string, flush func() error) web.RouterResetResult {
+	result := web.RouterResetResult{Core: "closed", Conntrack: "flushed"}
 	if err := closeCore(ctx); err != nil {
-		result.Status = "partial"
 		result.Core = "failed"
 		if errors.Is(err, web.ErrUnavailable) || errors.Is(err, engine.ErrUnsupported) {
 			result.Core = "unavailable"
 		}
 	}
+	result.Offload = retireOffload(ctx)
 	if err := flush(); err != nil {
 		result.Conntrack = "failed"
+	}
+	switch {
+	case result.Core == "closed" && result.Conntrack == "flushed" && (result.Offload == "none" || result.Offload == "retired"):
+		result.Status = "complete"
+	case result.Core == "closed" || result.Conntrack == "flushed" || result.Offload == "retired":
 		result.Status = "partial"
-		if result.Core != "closed" {
-			result.Status = "failed"
-		}
+	default:
+		result.Status = "failed"
 	}
 	return result
 }

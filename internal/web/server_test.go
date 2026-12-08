@@ -2046,7 +2046,7 @@ func TestRouterResetRequiresAuthenticatedConfirmedPost(t *testing.T) {
 	calls := 0
 	handler := newTestHandler(t, Services{Credentials: fakeCredentials{}, SessionSecrets: &memorySecretStore{}, ResetRouterConnections: func(context.Context) RouterResetResult {
 		calls++
-		return RouterResetResult{Status: "partial", Core: "unavailable", Conntrack: "flushed"}
+		return RouterResetResult{Status: "partial", Core: "unavailable", Conntrack: "flushed", Offload: "retired"}
 	}})
 	cookie, csrf := login(t, handler)
 	const path = "/api/v1/router/connections/reset"
@@ -2066,7 +2066,7 @@ func TestRouterResetRequiresAuthenticatedConfirmedPost(t *testing.T) {
 		}
 	}
 	response := perform(handler, "POST", path, `{"confirm":true}`, cookie, csrf)
-	if response.Code != 200 || calls != 1 || !strings.Contains(response.Body.String(), `"conntrack":"flushed"`) {
+	if response.Code != 200 || calls != 1 || !strings.Contains(response.Body.String(), `"conntrack":"flushed"`) || !strings.Contains(response.Body.String(), `"offload":"retired"`) {
 		t.Fatalf("reset => %d %s", response.Code, response.Body.String())
 	}
 }

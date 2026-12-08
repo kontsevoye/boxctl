@@ -542,7 +542,14 @@ assert_stopped() {
 
 note 'starting service and checking owned network state'
 /etc/init.d/boxctl enable
-/etc/init.d/boxctl start
+sh "$input/guest/first-start-guard.sh" "$output/first-start"
+wait_management_authentication || die 'management not available after failed first preparation'
+curl -fsS --cookie "$cookie_jar" "$api/status" | jq -e '.data.core.state=="failed"' >/dev/null || die 'fixture did not fail during first preparation'
+cp "$input/fixtures/config.yaml" "$root/config.yaml"
+if ! curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -X POST "$api/service/start" >/dev/null; then
+	capture_service_diagnostics
+	die 'could not start valid profile after failed first preparation'
+fi
 if ! wait_active; then
 	capture_service_diagnostics
 	die 'service or Mihomo did not become ready'
@@ -786,5 +793,31 @@ note 'checking final cleanup'
 /etc/init.d/boxctl stop
 assert_stopped
 assert_dns_restored final-stop
+if [ -x "$input/legacy-boxctl" ]; then
+	note 'checking failed bundle upgrade against a running pre-guard manager'
+	BOXCTL_ROOT="$root" "$root/bin/boxctl" fw guard-release
+	cp "$input/legacy-boxctl" "$root/bin/boxctl"
+	chmod 700 "$root/bin/boxctl"
+	rm -f /var/run/boxctl/capture-guard-mode
+	sed '/^stop_service() {/,/^}/d' "$input/openwrt-files/etc/init.d/boxctl" >/etc/init.d/boxctl
+	/etc/init.d/boxctl start
+	wait_management_authentication || die 'legacy manager unavailable'
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'legacy gateway unavailable'
+	mkdir -p /tmp/bundle-rollback
+	cp "$input/install.sh" /tmp/bundle-rollback/
+	cp -R "$input/openwrt-files" /tmp/bundle-rollback/files
+	printf '\nenable() { return 1; }\n' >>/tmp/bundle-rollback/files/etc/init.d/boxctl
+	if sh /tmp/bundle-rollback/install.sh "$input/boxctl" >"$output/installer-rollback.log" 2>&1; then die 'faulted upgrade succeeded'; fi
+	grep -q 'restoring the previous' "$output/installer-rollback.log" || die 'installer did not attempt rollback'
+	if grep -q 'recovery needs attention' "$output/installer-rollback.log"; then die 'legacy rollback guard cleanup failed'; fi
+	cmp "$input/legacy-boxctl" "$root/bin/boxctl" || die 'previous manager binary not restored'
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'legacy rollback not healthy'
+	[ ! -e "$root/.boxctl/capture-guard.json" ] && [ ! -e /etc/nftables.d/88-boxctl-capture-guard.nft ] || die 'unmanaged guard artifact after rollback'
+	nft list table inet fw4 >"$output/installer-rollback-fw4.nft"
+	if nft list table inet boxctl_capture_guard >/dev/null 2>&1 || grep -q boxctl_guard_ "$output/installer-rollback-fw4.nft"; then die 'unmanaged kernel guard after rollback'; fi
+	mkdir -p "$output/installer-rollback-traffic"
+	"$input/guest/traffic.sh" "$output/installer-rollback-traffic" "$manager_pid" "$core_pid" || die 'failed transfer on restored legacy dataplane'
+	/etc/init.d/boxctl stop
+fi
 printf 'service_start=true\npassword_login=true\nstatus_resources=true\nengine_profiles=true\ndns_upstream=true\nmihomo_traffic=true\nsing_box_switch=true\nsing_box_identity=true\nsing_box_traffic=true\nmihomo_return=true\nmanager_crash_recovery=true\ncore_hot_reload=true\nhot_reload_adoption=true\nservice_restart=true\nservice_reload=true\npanel_firewall_recovery=true\nstale_startup_cleanup=true\ncleanup=true\n' >"${output}/result.txt"
 note 'all integration checks passed'

@@ -19,9 +19,10 @@ import (
 const managementRestartService = "boxctl-panel-restart"
 
 type ManagementSettingsService struct {
-	UCI    openwrt.ManagementUCI
-	State  state.Store
-	Active openwrt.ManagementConfig
+	UCI          openwrt.ManagementUCI
+	State        state.Store
+	Active       openwrt.ManagementConfig
+	GuardPending func() bool
 }
 
 func (service *ManagementSettingsService) ManagementSettings(ctx context.Context) (web.ManagementSettings, error) {
@@ -33,10 +34,12 @@ func (service *ManagementSettingsService) ManagementSettings(ctx context.Context
 }
 
 func (service *ManagementSettingsService) view(snapshot openwrt.ManagementSnapshot) web.ManagementSettings {
+	pending := service.GuardPending != nil && service.GuardPending()
 	return web.ManagementSettings{
-		ManagementConfig: web.ManagementConfig(normalizeManagementConfig(snapshot.Config)), Supported: snapshot.Exists,
+		CaptureGuardApplyPending: pending,
+		ManagementConfig:         web.ManagementConfig(normalizeManagementConfig(snapshot.Config)), Supported: snapshot.Exists,
 		Revision: snapshot.Revision, PendingChanges: snapshot.Pending,
-		RestartRequired: normalizeManagementConfig(snapshot.Config) != normalizeManagementConfig(service.Active),
+		RestartRequired: pending || normalizeManagementConfig(snapshot.Config) != normalizeManagementConfig(service.Active),
 	}
 }
 

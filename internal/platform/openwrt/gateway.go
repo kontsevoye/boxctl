@@ -447,11 +447,18 @@ func Render(plan GatewayPlan) (string, error) {
 }
 
 func renderAddressSet(b *strings.Builder, name string, elements []string) {
+	renderOwnedAddressSet(b, name, elements, "")
+}
+
+func renderOwnedAddressSet(b *strings.Builder, name string, elements []string, owner string) {
 	if len(elements) == 0 {
 		return
 	}
 	fmt.Fprintf(b, "\tset %s {\n", name)
 	b.WriteString("\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n")
+	if owner != "" {
+		fmt.Fprintf(b, "\t\tcomment %q\n", owner)
+	}
 	fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elements, ", "))
 	b.WriteString("\t}\n\n")
 }

@@ -285,6 +285,12 @@ func (lifecycle *Lifecycle) SwitchPrepared(ctx context.Context, target engine.Pr
 		engine.CleanupPreparedRuntime(target)
 		return true, fmt.Errorf("clone live rollback generation: %w", err)
 	}
+	previousGateway, err := lifecycle.snapshotRollbackGateway(ctx)
+	if err != nil {
+		engine.CleanupPreparedRuntime(rollbackPrepared)
+		engine.CleanupPreparedRuntime(target)
+		return true, fmt.Errorf("snapshot active gateway before replacement: %w", err)
+	}
 	rollbackConsumed := false
 	defer func() {
 		if !rollbackConsumed {
@@ -292,23 +298,23 @@ func (lifecycle *Lifecycle) SwitchPrepared(ctx context.Context, target engine.Pr
 		}
 	}()
 
-	if err := lifecycle.prepareCapture(ctx, target); err != nil {
-		engine.CleanupPreparedRuntime(target)
-		return true, err
-	}
 	ctx, finishGuard, guardErr := lifecycle.beginRestartGuard(ctx, current.Prepared)
 	if guardErr != nil {
 		engine.CleanupPreparedRuntime(target)
 		return true, fmt.Errorf("install restart guard: %w", guardErr)
 	}
 	defer func() { returnErr = errors.Join(returnErr, finishGuard()) }()
+	if err := lifecycle.prepareCapture(ctx, target); err != nil {
+		engine.CleanupPreparedRuntime(target)
+		return true, err
+	}
 	if err := lifecycle.stopLocked(ctx); err != nil {
 		engine.CleanupPreparedRuntime(target)
 		return true, fmt.Errorf("stop previous generation: %w", err)
 	}
 	if err := lifecycle.startPreparedLocked(ctx, target); err != nil {
 		recoveryContext, cancelRecovery := lifecycle.recoveryContext()
-		rollbackTransferred, restoreErr := lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared)
+		rollbackTransferred, restoreErr := lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared, previousGateway)
 		rollbackConsumed = rollbackTransferred
 		cancelRecovery()
 		return true, errors.Join(fmt.Errorf("start target generation: %w", err), wrapLifecycleRollbackError(restoreErr))
@@ -319,7 +325,7 @@ func (lifecycle *Lifecycle) SwitchPrepared(ctx context.Context, target engine.Pr
 		stopErr := lifecycle.stopLocked(recoveryContext)
 		var restoreErr error
 		if stopErr == nil {
-			rollbackConsumed, restoreErr = lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared)
+			rollbackConsumed, restoreErr = lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared, previousGateway)
 		}
 		return true, errors.Join(fmt.Errorf("commit active profile: %w", err), stopErr, wrapLifecycleRollbackError(restoreErr))
 	}
@@ -370,29 +376,35 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 		return true, fmt.Errorf("clone live rollback generation: %w", err)
 	}
 
+	previousGateway, err := lifecycle.snapshotRollbackGateway(ctx)
+	if err != nil {
+		engine.CleanupPreparedRuntime(rollbackPrepared)
+		engine.CleanupPreparedRuntime(target)
+		return true, fmt.Errorf("snapshot active gateway before replacement: %w", err)
+	}
 	rollbackConsumed := false
 	defer func() {
 		if !rollbackConsumed {
 			engine.CleanupPreparedRuntime(rollbackPrepared)
 		}
 	}()
-	if err := lifecycle.prepareCapture(ctx, target); err != nil {
-		engine.CleanupPreparedRuntime(target)
-		return true, err
-	}
 	ctx, finishGuard, guardErr := lifecycle.beginRestartGuard(ctx, current.Prepared)
 	if guardErr != nil {
 		engine.CleanupPreparedRuntime(target)
 		return true, fmt.Errorf("install restart guard: %w", guardErr)
 	}
 	defer func() { returnErr = errors.Join(returnErr, finishGuard()) }()
+	if err := lifecycle.prepareCapture(ctx, target); err != nil {
+		engine.CleanupPreparedRuntime(target)
+		return true, err
+	}
 	if err := lifecycle.stopLocked(ctx); err != nil {
 		engine.CleanupPreparedRuntime(target)
 		return true, fmt.Errorf("stop previous generation: %w", err)
 	}
 	if err := lifecycle.startPreparedLocked(ctx, target); err != nil {
 		recoveryContext, cancelRecovery := lifecycle.recoveryContext()
-		rollbackTransferred, restoreErr := lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared)
+		rollbackTransferred, restoreErr := lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared, previousGateway)
 		rollbackConsumed = rollbackTransferred
 		cancelRecovery()
 		return true, errors.Join(fmt.Errorf("start replacement generation: %w", err), wrapLifecycleRollbackError(restoreErr))
@@ -406,7 +418,7 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 		stopErr := lifecycle.stopLocked(recoveryContext)
 		var restoreErr error
 		if stopErr == nil {
-			rollbackConsumed, restoreErr = lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared)
+			rollbackConsumed, restoreErr = lifecycle.restorePreparedAfterFailure(recoveryContext, rollbackPrepared, previousGateway)
 		}
 		return true, errors.Join(fmt.Errorf("commit replacement generation: %w", err), stopErr, wrapLifecycleRollbackError(restoreErr))
 	}
@@ -417,7 +429,10 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 	return true, nil
 }
 
-func (lifecycle *Lifecycle) restorePreparedAfterFailure(ctx context.Context, prepared engine.PreparedCore) (bool, error) {
+func (lifecycle *Lifecycle) restorePreparedAfterFailure(ctx context.Context, prepared engine.PreparedCore, previous *rollbackGateway) (bool, error) {
+	if previous != nil {
+		ctx = context.WithValue(ctx, rollbackGatewayKey{}, previous)
+	}
 	failed := lifecycle.Snapshot()
 	if failed.State == LifecycleCleanupFailed || failed.Health.Running {
 		return false, errors.New("rollback start skipped because the failed target generation may still own the core or dataplane")

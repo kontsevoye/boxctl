@@ -211,6 +211,14 @@ func TestCaptureGuardUCIMigrationAndRestart(t *testing.T) {
 			t.Errorf("unexpected settings view %+v", view)
 		}
 	}
+	service.GuardPending = func() bool { return true }
+	for _, mode := range []string{"off", "enforce"} {
+		service.Active.CaptureGuard = mode
+		view := service.view(openwrt.ManagementSnapshot{Config: service.Active})
+		if !view.RestartRequired || !view.CaptureGuardApplyPending {
+			t.Fatalf("failed %s reported applied", mode)
+		}
+	}
 	if err := service.validate(openwrt.ManagementConfig{CaptureGuard: "maybe"}); err == nil {
 		t.Fatal("accepted invalid guard mode")
 	}

@@ -91,10 +91,10 @@ export function ConnectionsPage() {
     setBusy('router')
     setResetResult('')
     try {
-      const result = await request<{status: string; core: string; conntrack: string}>('/router/connections/reset', {
+      const result = await request<{status: string; core: string; conntrack: string; offload: string}>('/router/connections/reset', {
         method: 'POST', body: JSON.stringify({ confirm: true }),
       })
-      setResetResult([t('routerReset_' + result.status), t('routerCore_' + result.core), t('routerConntrack_' + result.conntrack)].join(' · '))
+      setResetResult([t('routerReset_' + result.status), t('routerCore_' + result.core), t('routerConntrack_' + result.conntrack), t('routerOffload_' + result.offload)].join(' · '))
     } catch (reason) { setResetResult(asAPIError(reason).message) }
     finally { setBusy('') }
   }
