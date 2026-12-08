@@ -229,22 +229,24 @@ func (m *model) submitLabel() string {
 // Keep the panel's reset outcomes visible even when the response is filtered.
 // A request that never reached the panel has no component outcomes to display.
 func summarizeReset(raw string) string {
-	var r struct{ Core, Conntrack, Offload string }
-	if json.Unmarshal([]byte(raw), &r) != nil {
+	if raw == "" {
 		return ""
 	}
-	var parts []string
-	if r.Core != "" {
-		parts = append(parts, "Core "+r.Core)
+	var report struct{ Core, Conntrack, Offload json.RawMessage }
+	_ = json.Unmarshal([]byte(raw), &report)
+	outcome := func(field json.RawMessage) string {
+		var value string
+		switch {
+		case len(field) == 0:
+			return "unreported"
+		case json.Unmarshal(field, &value) != nil:
+			return "invalid value"
+		case value == "":
+			return "unreported"
+		}
+		return ansi.Truncate(strings.ReplaceAll(plain(value), "\n", " "), 24, "…")
 	}
-	if r.Conntrack != "" {
-		parts = append(parts, "Conntrack "+r.Conntrack)
-	}
-	if r.Offload != "" {
-		parts = append(parts, "Offload "+r.Offload)
-	}
-	line := plain(strings.Join(parts, " · "))
-	return strings.ReplaceAll(line, "\n", " ")
+	return "Core " + outcome(report.Core) + " · Conntrack " + outcome(report.Conntrack) + " · Offload " + outcome(report.Offload)
 }
 
 func summarizeStatus(raw string) string {

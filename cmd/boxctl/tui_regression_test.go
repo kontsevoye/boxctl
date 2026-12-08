@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -324,26 +325,38 @@ func TestClipboardOrderingUnderPTY(t *testing.T) {
 }
 
 func TestRouterResetReportUnderPTY(t *testing.T) {
-	for _, test := range []struct{ status, core, conntrack, offload string }{
-		{"complete", "closed", "flushed", "retired"},
-		{"complete", "closed", "flushed", "none"},
-		{"complete", "closed", "flushed", "failed"}, // contradictory panel report
-		{"partial", "unavailable", "flushed", "retired"},
-		{"failed", "failed", "failed", "failed"},
+	for _, test := range []struct {
+		name, status, core, conntrack, offload string
+		success                                bool
+	}{
+		{"retired", "complete", "closed", "flushed", "retired", true},
+		{"none", "complete", "closed", "flushed", "none", true},
+		{"legacy", "complete", "closed", "flushed", "", false},
+		{"unknown-offload", "complete", "closed", "flushed", "pending", false},
+		{"offload-failed", "complete", "closed", "flushed", "failed", false},
+		{"core-unavailable", "complete", "unavailable", "flushed", "retired", false},
+		{"conntrack-failed", "complete", "closed", "failed", "none", false},
+		{"partial", "partial", "unavailable", "flushed", "retired", false},
+		{"failed", "failed", "failed", "failed", "failed", false},
 	} {
-		t.Run(test.status+"-"+test.offload, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			cols := uint16(100)
-			if test.offload == "retired" {
+			if test.offload == "retired" || test.name == "legacy" {
 				cols = 40
 			}
+			var calls atomic.Int32
 			wait, send, quit := reviewTerminalAtWidth(t, cols, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
 				var body struct{ Confirm bool }
 				if r.Method != "POST" || r.URL.Path != "/api/v1/router/connections/reset" || json.NewDecoder(r.Body).Decode(&body) != nil || !body.Confirm {
 					t.Error("expected an explicitly confirmed router reset")
 					w.WriteHeader(400)
 					return
 				}
-				report := map[string]string{"status": test.status, "core": test.core, "conntrack": test.conntrack, "offload": test.offload}
+				report := map[string]string{"status": test.status, "core": test.core, "conntrack": test.conntrack}
+				if test.offload != "" {
+					report["offload"] = test.offload
+				}
 				if err := json.NewEncoder(w).Encode(map[string]any{"data": report}); err != nil {
 					t.Error(err)
 				}
@@ -353,25 +366,31 @@ func TestRouterResetReportUnderPTY(t *testing.T) {
 			send("/connections.reset-router\r\r")
 			wait("Review   connections")
 			send("connections.reset-router\r")
-			title := "Result"
-			failed := test.status != "complete" || test.offload == "failed"
-			if failed {
-				title = "Request failed"
+			title := "Request failed"
+			if test.success {
+				title = "Result"
 			}
 			wait(title + "   connections")
 			wait(`"status": "` + test.status + `"`)
 			wait(`"core": "` + test.core + `"`)
 			wait(`"conntrack": "` + test.conntrack + `"`)
-			wait(`"offload": "` + test.offload + `"`)
-			// A line filter can narrow the JSON while all outcomes remain above it.
-			if !failed {
+			offload := test.offload
+			if offload == "" {
+				offload = "unreported"
+			} else {
+				wait(`"offload": "` + offload + `"`)
+			}
+			if test.success {
 				send("/nomatchingresult\r")
 				wait("No matching lines")
 			}
 			wait("Core " + test.core)
 			wait("Conntrack " + test.conntrack)
-			wait("Offload " + test.offload)
+			wait("Offload " + offload)
 			quit()
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("confirmed reset sent %d requests", got)
+			}
 		})
 	}
 }

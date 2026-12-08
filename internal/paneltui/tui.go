@@ -202,7 +202,7 @@ func (m *model) execute(watch bool) tea.Cmd {
 		if err != nil {
 			partial := ""
 			if len(raw) > 0 {
-				partial = pretty(raw)
+				partial = formatJSON(raw)
 			}
 			return response{serial: serial, err: err, text: partial}
 		}

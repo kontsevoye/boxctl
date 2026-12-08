@@ -224,3 +224,22 @@ func TestSessionRevocationOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestMalformedResetReportStaysVisible(t *testing.T) {
+	for _, test := range []struct{ raw, summary string }{
+		{"null", "Core unreported · Conntrack unreported · Offload unreported"},
+		{`{"core":"closed","conntrack":"flushed","offload":true}`, "Core closed · Conntrack flushed · Offload invalid value"},
+	} {
+		m := newModel(t.Context(), stubClient{run: func(string, panelclient.Input) (json.RawMessage, error) {
+			return json.RawMessage(test.raw), errors.New("unconfirmed reset")
+		}}, panelclient.Actions())
+		action, _ := panelclient.Lookup("connections.reset-router")
+		m.open(action)
+		m.confirm.SetValue(action.ID)
+		cmd := m.reviewKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m.Update(cmd())
+		if !m.failed || m.summary != test.summary || m.content != "unconfirmed reset\n\n"+formatJSON(json.RawMessage(test.raw)) || strings.Contains(m.content, "Completed.") {
+			t.Fatalf("malformed reset result: summary=%q content=%q", m.summary, m.content)
+		}
+	}
+}
