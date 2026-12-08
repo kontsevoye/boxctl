@@ -401,7 +401,7 @@ Usage:
   boxctl panel actions [--json]
   boxctl panel GROUP ACTION [--help] [--json] [--body-file FILE|-] [--confirm]
   boxctl tui
-  boxctl mcp stdio
+  boxctl mcp stdio [--setup]
   boxctl version [--json]
 `)
 }

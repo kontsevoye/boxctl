@@ -148,6 +148,9 @@ func collect(a panelclient.Action, fields []field) (request, error) {
 			}
 		}
 	}
+	if a.ID == "passkeys.delete" && r.in.Params["id"] != "" && (raw != "" || len(props) != 0) {
+		return r, errors.New("use the id parameter with the password file or enter a full request body")
+	}
 	if raw != "" && len(props) > 0 {
 		return r, errors.New("use either individual body fields or a full JSON body")
 	}

@@ -33,7 +33,17 @@ var (
 	warningStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("11"))
 )
 
-func (m *model) pageSize() int { return max(1, m.height-8) }
+func (m *model) resetHeading() string {
+	if m.screen != result || m.action.ID != "connections.reset-router" || ansi.StringWidth(m.summary) <= m.width {
+		return ""
+	}
+	// Keep each component with its outcome in narrow splits.
+	return ansi.Hardwrap(strings.ReplaceAll(m.summary, " · ", "\n"), m.width, true)
+}
+
+func (m *model) pageSize() int {
+	return max(1, m.height-8-strings.Count(m.resetHeading(), "\n"))
+}
 
 func (m *model) layoutOutput() {
 	lines := strings.Split(m.content, "\n")
@@ -118,9 +128,9 @@ func (m *model) View() tea.View {
 		sub = m.action.Description
 		if m.action.ID == m.status.ID {
 			title = "Status   " + m.action.ID
-			if m.statusSummary != "" {
-				sub = m.statusSummary
-			}
+		}
+		if m.summary != "" {
+			sub = m.summary
 		}
 		if m.failed {
 			title = "Request failed   " + m.action.ID
@@ -173,7 +183,13 @@ func (m *model) View() tea.View {
 		extra = warningStyle.Render(plain(m.message)) + "   " + extra
 	}
 	clip := func(s string) string { return ansi.Truncate(s, m.width, "…") }
-	lines := []string{titleStyle.Render(clip("boxctl  /  " + title)), clip(sub), ""}
+	lines := []string{titleStyle.Render(clip("boxctl  /  " + title))}
+	if heading := m.resetHeading(); heading != "" {
+		lines = append(lines, strings.Split(heading, "\n")...)
+	} else {
+		lines = append(lines, clip(sub))
+	}
+	lines = append(lines, "")
 	for _, row := range rows {
 		lines = append(lines, clip(row))
 	}
@@ -208,6 +224,27 @@ func (m *model) submitLabel() string {
 		return "Run"
 	}
 	return "Review request"
+}
+
+// Keep the panel's reset outcomes visible even when the response is filtered.
+// A request that never reached the panel has no component outcomes to display.
+func summarizeReset(raw string) string {
+	var r struct{ Core, Conntrack, Offload string }
+	if json.Unmarshal([]byte(raw), &r) != nil {
+		return ""
+	}
+	var parts []string
+	if r.Core != "" {
+		parts = append(parts, "Core "+r.Core)
+	}
+	if r.Conntrack != "" {
+		parts = append(parts, "Conntrack "+r.Conntrack)
+	}
+	if r.Offload != "" {
+		parts = append(parts, "Offload "+r.Offload)
+	}
+	line := plain(strings.Join(parts, " · "))
+	return strings.ReplaceAll(line, "\n", " ")
 }
 
 func summarizeStatus(raw string) string {

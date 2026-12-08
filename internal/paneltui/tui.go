@@ -47,7 +47,7 @@ type model struct {
 	message             string
 
 	content            string
-	statusSummary      string
+	summary            string
 	origin             string
 	lines              []string
 	offset             int
@@ -167,7 +167,7 @@ func (m *model) execute(watch bool) tea.Cmd {
 	m.screen, m.busy, m.live, m.failed = result, true, watch, false
 	m.message, m.content, m.outputFilter, m.offset = "", "", "", 0
 	m.lines, m.logHistory = nil, nil
-	m.statusSummary = ""
+	m.summary = ""
 	c, id, r, serial := m.client, m.action.ID, m.request, m.serial
 	if watch {
 		ch := make(chan response)
@@ -257,8 +257,11 @@ func (m *model) receive(r response) tea.Cmd {
 	default:
 		m.content = plain(r.text)
 		if m.action.ID == "status.get" {
-			m.statusSummary = summarizeStatus(r.text)
+			m.summary = summarizeStatus(r.text)
 		}
+	}
+	if m.action.ID == "connections.reset-router" {
+		m.summary = summarizeReset(r.text)
 	}
 	if endsSession(m.action.ID, r) {
 		m.sessionEnded = true

@@ -31,15 +31,36 @@ type Client struct {
 	csrf   string
 }
 
+// panelOrigin validates and canonicalizes the authority used for requests,
+// browser links and binding a protected credential to its configured panel.
+func panelOrigin(value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Trim(u.EscapedPath(), "/") != "" {
+		return "", errors.New("BOXCTL_URL must be an HTTP(S) panel origin")
+	}
+	host := u.Hostname()
+	loopbackHTTP := u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback())
+	if u.Scheme != "https" && !loopbackHTTP {
+		return "", errors.New("use HTTPS for a remote panel or HTTP over a loopback tunnel")
+	}
+	if !strings.Contains(host, ":") {
+		host = strings.ToLower(host)
+	}
+	port := u.Port()
+	switch {
+	case port != "" && !(u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80"):
+		host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		host = "[" + host + "]"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: host}).String(), nil
+}
+
 // New accepts a TLS origin or a loopback HTTP endpoint (including an SSH tunnel).
 func New(origin string) (*Client, error) {
-	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Trim(u.EscapedPath(), "/") != "" {
-		return nil, errors.New("BOXCTL_URL must be an HTTP(S) panel origin")
-	}
-	loopbackHTTP := u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
-	if u.Scheme != "https" && !loopbackHTTP {
-		return nil, errors.New("use HTTPS for a remote panel or HTTP over a loopback tunnel")
+	origin, err := panelOrigin(origin)
+	if err != nil {
+		return nil, err
 	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -62,7 +83,7 @@ func New(origin string) (*Client, error) {
 		t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 		transport = t
 	}
-	return &Client{origin: u.Scheme + "://" + u.Host, http: &http.Client{Transport: transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{origin: origin, http: &http.Client{Transport: transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // FromEnv logs in with an existing administrator password. File contents never
@@ -72,17 +93,9 @@ func FromEnv(ctx context.Context) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := os.Getenv("BOXCTL_PASSWORD_FILE")
-	if path == "" {
-		return nil, errors.New("set BOXCTL_PASSWORD_FILE to the administrator password file")
-	}
-	b, err := readInputFile(path, 8192, true)
+	password, err := configuredPassword()
 	if err != nil {
-		return nil, fmt.Errorf("read password file: %w", err)
-	}
-	password := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
-	if password == "" {
-		return nil, errors.New("empty password file")
+		return nil, err
 	}
 	return c, c.Login(ctx, password)
 }
@@ -93,7 +106,7 @@ func (c *Client) Login(ctx context.Context, password string) error {
 	defer cancel()
 	raw, err := c.call(ctx, "POST", "/auth/login", Input{Body: body}, nil)
 	if err != nil {
-		return err
+		return credentialError(err)
 	}
 	var session struct {
 		CSRFToken     string `json:"csrfToken"`
@@ -217,7 +230,15 @@ func (a Action) Validate(in Input) error {
 	if len(in.Body) > 0 && (len(a.Example) == 0 || !json.Valid(in.Body) || bytes.TrimSpace(in.Body)[0] != '{') {
 		return invalid("%s does not accept this JSON body", a.ID)
 	}
-	if len(a.Example) > 0 && len(in.Body) == 0 {
+	if a.ID == "passkeys.delete" {
+		if len(in.Body) == 0 && strings.TrimSpace(in.Params["id"]) == "" {
+			return invalid("passkeys.delete requires --id or a JSON body")
+		}
+		if _, ok := in.Params["id"]; ok && len(in.Body) != 0 {
+			return invalid("use --id or a JSON body for passkeys.delete")
+		}
+	}
+	if len(a.Example) > 0 && len(in.Body) == 0 && a.ID != "setup.initialize" && a.ID != "passkeys.delete" {
 		return invalid("%s requires a JSON object", a.ID)
 	}
 	switch a.ID {
@@ -287,6 +308,8 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 		return json.Marshal(map[string]string{"url": c.origin + path})
 	}
 	switch id {
+	case "setup.initialize", "passkeys.delete":
+		return c.credentialAction(ctx, a, in)
 	case "engines.list":
 		return c.engineList(ctx)
 	case "engines.check", "engines.install":

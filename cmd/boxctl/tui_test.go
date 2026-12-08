@@ -86,7 +86,7 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&confirm); err != nil || !confirm.Confirm {
 				t.Error("missing router reset confirmation")
 			}
-			fmt.Fprint(w, `{"data":{"reset":"router-fixture","status":"partial"}}`)
+			fmt.Fprint(w, `{"data":{"status":"partial","core":"closed","conntrack":"flushed","offload":"failed"}}`)
 		case "PUT /api/v1/core/proxies":
 			var v struct{ Group, Proxy string }
 			if err := json.NewDecoder(r.Body).Decode(&v); err != nil || v.Group != "group-one" || v.Proxy != "proxy-two" {
@@ -161,7 +161,11 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 	openAction("connections.reset-router")
 	wait("Review   connections.reset-router")
 	send("connections.reset-router\r")
-	wait("router-fixture")
+	wait("Request failed   connections.reset-router")
+	wait(`"status": "partial"`)
+	wait(`"core": "closed"`)
+	wait(`"conntrack": "flushed"`)
+	wait(`"offload": "failed"`)
 
 	send("a")
 	openAction("groups.select")
@@ -189,17 +193,22 @@ func TestPanelTUIUnderPTY(t *testing.T) {
 
 func panelTerminal(t *testing.T, origin, password string, hidden ...string) (wait func(string), send func(string), quit func()) {
 	t.Helper()
+	return panelTerminalAtWidth(t, 100, origin, password, hidden...)
+}
+
+func panelTerminalAtWidth(t *testing.T, cols uint16, origin, password string, hidden ...string) (wait func(string), send func(string), quit func()) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPanelTUIUnderPTY$")
 	cmd.Env = append(os.Environ(), "BOXCTL_PTY_CHILD=1", "BOXCTL_URL="+origin, "BOXCTL_PASSWORD_FILE="+password, "BOXCTL_CA_FILE=", "TERM=xterm-256color")
-	const cols, rows = 100, 24
+	const rows = 24
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	terminal := cvt.NewSafeEmulator(cols, rows)
+	terminal := cvt.NewSafeEmulator(int(cols), rows)
 	go func() { _, _ = io.Copy(master, terminal) }()
 	go func() { _, _ = io.Copy(terminal, master) }()
 	done := make(chan error, 1)
@@ -291,7 +300,7 @@ func TestSetupTUIUnderPTY(t *testing.T) {
 	wait("Review   setup.initialize")
 	wait("[hidden]")
 	send("setup.initialize\r")
-	wait("configured")
+	wait(`"required": false`)
 	select {
 	case <-created:
 	default:

@@ -17,6 +17,11 @@ import (
 // must be accounted for by the individual fixture.
 func reviewTerminal(t *testing.T, handler http.HandlerFunc, hidden ...string) (wait func(string), send func(string), quit func()) {
 	t.Helper()
+	return reviewTerminalAtWidth(t, 100, handler, hidden...)
+}
+
+func reviewTerminalAtWidth(t *testing.T, cols uint16, handler http.HandlerFunc, hidden ...string) (wait func(string), send func(string), quit func()) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -34,7 +39,7 @@ func reviewTerminal(t *testing.T, handler http.HandlerFunc, hidden ...string) (w
 	if err := os.WriteFile(path, []byte("synthetic-login"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	wait, send, quit = panelTerminal(t, server.URL, path, hidden...)
+	wait, send, quit = panelTerminalAtWidth(t, cols, server.URL, path, hidden...)
 	wait("review-fixture")
 	return
 }
@@ -316,4 +321,57 @@ func TestClipboardOrderingUnderPTY(t *testing.T) {
 		t.Fatalf("submitted %q, want the replacement", got)
 	}
 	quit()
+}
+
+func TestRouterResetReportUnderPTY(t *testing.T) {
+	for _, test := range []struct{ status, core, conntrack, offload string }{
+		{"complete", "closed", "flushed", "retired"},
+		{"complete", "closed", "flushed", "none"},
+		{"complete", "closed", "flushed", "failed"}, // contradictory panel report
+		{"partial", "unavailable", "flushed", "retired"},
+		{"failed", "failed", "failed", "failed"},
+	} {
+		t.Run(test.status+"-"+test.offload, func(t *testing.T) {
+			cols := uint16(100)
+			if test.offload == "retired" {
+				cols = 40
+			}
+			wait, send, quit := reviewTerminalAtWidth(t, cols, func(w http.ResponseWriter, r *http.Request) {
+				var body struct{ Confirm bool }
+				if r.Method != "POST" || r.URL.Path != "/api/v1/router/connections/reset" || json.NewDecoder(r.Body).Decode(&body) != nil || !body.Confirm {
+					t.Error("expected an explicitly confirmed router reset")
+					w.WriteHeader(400)
+					return
+				}
+				report := map[string]string{"status": test.status, "core": test.core, "conntrack": test.conntrack, "offload": test.offload}
+				if err := json.NewEncoder(w).Encode(map[string]any{"data": report}); err != nil {
+					t.Error(err)
+				}
+			})
+			send("a")
+			wait("Actions   ")
+			send("/connections.reset-router\r\r")
+			wait("Review   connections")
+			send("connections.reset-router\r")
+			title := "Result"
+			failed := test.status != "complete" || test.offload == "failed"
+			if failed {
+				title = "Request failed"
+			}
+			wait(title + "   connections")
+			wait(`"status": "` + test.status + `"`)
+			wait(`"core": "` + test.core + `"`)
+			wait(`"conntrack": "` + test.conntrack + `"`)
+			wait(`"offload": "` + test.offload + `"`)
+			// A line filter can narrow the JSON while all outcomes remain above it.
+			if !failed {
+				send("/nomatchingresult\r")
+				wait("No matching lines")
+			}
+			wait("Core " + test.core)
+			wait("Conntrack " + test.conntrack)
+			wait("Offload " + test.offload)
+			quit()
+		})
+	}
 }

@@ -257,3 +257,160 @@ func TestClientOriginAndRedirectPolicy(t *testing.T) {
 		t.Fatal("followed redirect")
 	}
 }
+
+func TestCredentialsNeverReturnReflectedRequest(t *testing.T) {
+	const pw = "fixture-reflected-credential"
+	for _, failure := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["password"] != pw {
+				t.Error("expected protected input")
+			}
+			if failure {
+				w.WriteHeader(403)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": pw, "message": pw}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"required": false, "reflected": body}})
+		}))
+		t.Cleanup(server.Close)
+		c, err := pc.New(server.URL)
+		requireOK(t, err)
+		t.Setenv("BOXCTL_URL", server.URL)
+		file := filepath.Join(t.TempDir(), "password")
+		requireOK(t, os.WriteFile(file, []byte(pw), 0600))
+		t.Setenv("BOXCTL_PASSWORD_FILE", file)
+		for _, id := range []string{"setup.initialize", "passkeys.delete", "auth.login"} {
+			var out json.RawMessage
+			in := pc.Input{Confirm: true}
+			if id == "passkeys.delete" {
+				in.Params = map[string]string{"id": "test-key"}
+			}
+			if id == "auth.login" {
+				err = c.Login(t.Context(), pw)
+			} else {
+				out, err = c.Run(t.Context(), id, in)
+			}
+			if strings.Contains(string(out), pw) || err != nil && strings.Contains(err.Error(), pw) {
+				t.Fatalf("%s exposed reflected credential", id)
+			}
+			if err == nil && (failure || string(out) != `{"required":false}`) {
+				t.Fatalf("unexpected credential success for %s", id)
+			}
+		}
+	}
+}
+
+func TestBlankApplyCannotRestartActiveProfile(t *testing.T) {
+	profiles, err := app.NewProfilesService(t.TempDir(), nil)
+	requireOK(t, err)
+	profile := state.ActiveProfile{Engine: "mihomo", Name: "office"}
+	requireOK(t, profiles.Store.Create(t.Context(), profile, []byte("rules: []\n")))
+	requireOK(t, profiles.Store.Activate(t.Context(), profile))
+	var restarts, reloads int
+	configs := &app.ConfigService{
+		Preparer:       &app.ActiveMihomoPreparer{Profiles: profiles.Store},
+		ValidateEngine: func(context.Context, string, []byte) error { return nil },
+		OnChanged:      func(context.Context) (bool, error) { restarts++; return true, nil },
+		OnReload:       func(context.Context) (bool, error) { reloads++; return true, nil },
+	}
+	c := protected(t, web.Services{Profiles: profiles, Config: configs})
+	for _, id := range []string{"config.save", "profiles.save"} {
+		var params map[string]string
+		if id == "profiles.save" {
+			params = map[string]string{"id": "mihomo:office"}
+		}
+		for _, mode := range []string{" ", "reload", "restart", "other"} {
+			var doc web.RawConfigDocument
+			requireOK(t, json.Unmarshal(run(t, c, "config.get", pc.Input{}), &doc))
+			b, _ := json.Marshal(map[string]string{"revision": doc.Revision, "content": doc.Content, "apply": mode})
+			r, err := c.Run(t.Context(), id, pc.Input{Body: b, Params: params})
+			if mode == "other" {
+				var invalid *pc.InputError
+				if !errors.As(err, &invalid) {
+					t.Fatal("accepted invalid apply mode")
+				}
+				continue
+			}
+			requireOK(t, err)
+			var result web.ConfigSaveResult
+			requireOK(t, json.Unmarshal(r, &result))
+			if mode == " " {
+				if result.Apply != "save" || result.Applied || restarts != 0 || reloads != 0 {
+					t.Fatal("blank apply invoked a lifecycle change")
+				}
+			} else if result.Apply != mode {
+				t.Fatalf("explicit mode %s lost", mode)
+			}
+		}
+		if restarts != 1 || reloads != 1 {
+			t.Fatal("explicit apply callbacks missing")
+		}
+		restarts, reloads = 0, 0
+	}
+}
+
+func TestProtectedFilePathsStayLocal(t *testing.T) {
+	const canary = "private-path-canary"
+	path := filepath.Join(t.TempDir(), canary)
+	t.Setenv("BOXCTL_PASSWORD_FILE", path)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("attempted network access with missing credential")
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("BOXCTL_URL", server.URL)
+	c, err := pc.New(server.URL)
+	requireOK(t, err)
+	check := func(err error) {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), "does not exist") {
+			t.Fatal("expected a path-free missing file diagnostic")
+		}
+	}
+	_, err = pc.FromEnv(t.Context())
+	check(err)
+	for _, id := range []string{"setup.initialize", "passkeys.delete"} {
+		a, _ := pc.Lookup(id)
+		_, err = a.ReadBodyFile(path, 8192)
+		check(err)
+		in := pc.Input{Confirm: true}
+		if id == "passkeys.delete" {
+			in.Params = map[string]string{"id": "AQ"}
+		}
+		_, err = c.Run(t.Context(), id, in)
+		check(err)
+	}
+}
+
+func TestProtectedFileOriginBinding(t *testing.T) {
+	posts := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		if r.Method == "DELETE" {
+			w.WriteHeader(204)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"required":false}}`))
+	}))
+	t.Cleanup(server.Close)
+	cert := filepath.Join(t.TempDir(), "ca.pem")
+	requireOK(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
+	t.Setenv("BOXCTL_CA_FILE", cert)
+	path := filepath.Join(t.TempDir(), "password")
+	requireOK(t, os.WriteFile(path, []byte("fixture-password"), 0600))
+	t.Setenv("BOXCTL_PASSWORD_FILE", path)
+	t.Setenv("BOXCTL_URL", strings.Replace(server.URL, "https://", "HTTPS://", 1)+"/")
+	c, err := pc.New(server.URL)
+	requireOK(t, err)
+	for _, id := range []string{"setup.initialize", "passkeys.delete"} {
+		in := pc.Input{Confirm: true}
+		if id == "passkeys.delete" {
+			in.Params = map[string]string{"id": "AQ"}
+		}
+		run(t, c, id, in)
+	}
+	t.Setenv("BOXCTL_URL", "https://other.invalid")
+	if _, err := c.Run(t.Context(), "setup.initialize", pc.Input{Confirm: true}); err == nil || posts != 2 {
+		t.Fatal("credential was not restricted to its configured origin")
+	}
+}
