@@ -645,6 +645,21 @@ assert_process_identity mihomo "$mihomo_binary" "$core_pid" mihomo-return
 assert_engine_dataplane mihomo mihomo-return
 assert_dns_upstream mihomo-return
 
+if [ -x "$input/legacy-boxctl" ]; then
+	note 'installing actual revision-three output rules before manager adoption'
+	curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -H 'Content-Type: application/json' -X PUT \
+		--data '{"interceptRouterOutput":true}' "$api/settings" >/dev/null
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'output interception not ready before adoption'
+	core_pid=$(exact_pid "$mihomo_binary")
+	nft -n list table inet clash >"$output/adoption-new-before.nft"
+	grep -q 'udp sport 123' "$output/adoption-new-before.nft" || die 'new output response classification missing'
+	BOXCTL_ROOT="$root" "$input/legacy-boxctl" fw update
+	nft -n list table inet clash >"$output/adoption-old.nft"
+	grep -q 'managed-by=boxctl' "$output/adoption-old.nft" || die 'old renderer did not retain table ownership'
+	if grep -q 'udp sport 123' "$output/adoption-old.nft"; then die 'legacy binary did not install its old output rules'; fi
+	[ "$(exact_pid "$mihomo_binary")" = "$core_pid" ] || die 'legacy table installation disrupted the core'
+fi
+
 note 'checking automatic recovery after an unrequested manager crash'
 crashed_manager_pid=$manager_identity
 surviving_core_pid=$core_pid
@@ -681,6 +696,21 @@ assert_status_resources mihomo-crash-recovery || die 'crash-recovered process re
 mkdir -p "${output}/manager-crash-traffic"
 "$input/guest/traffic.sh" "${output}/manager-crash-traffic" "$manager_pid" "$core_pid" || \
 	die 'captured or direct traffic failed after manager crash recovery'
+
+if [ -x "$input/legacy-boxctl" ]; then
+	nft -n list table inet clash >"$output/adoption-restored.nft"
+	grep -q 'udp sport 123' "$output/adoption-restored.nft" || die 'adoption retained obsolete output rules'
+	for phase in new-before old restored; do
+		sed -n '/comment "managed-by=/p' "$output/adoption-$phase.nft" >"$output/adoption-$phase.marker"
+		[ -s "$output/adoption-$phase.marker" ] || die 'missing adopted table marker'
+	done
+	cmp "$output/adoption-new-before.marker" "$output/adoption-restored.marker" || die 'adoption changed the committed plan'
+	if cmp -s "$output/adoption-old.marker" "$output/adoption-restored.marker"; then die 'obsolete renderer revision survived adoption'; fi
+	curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -H 'Content-Type: application/json' -X PUT \
+		--data '{"interceptRouterOutput":false}' "$api/settings" >/dev/null
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'core unavailable after output fixture'
+	core_pid=$(exact_pid "$mihomo_binary")
+fi
 
 note 'checking repeated core API hot reload with runtime files outside Mihomo home'
 reload_core_pid=$core_pid

@@ -332,7 +332,7 @@ func planDigest(plan GatewayPlan) string {
 	// Reconciliation must replace owned rules when rendering semantics change,
 	// even if the user-facing plan stays identical. Bump this revision for any
 	// incompatible renderer change so upgrades cannot retain a stale ruleset.
-	const rendererRevision = 3
+	const rendererRevision = 4
 	encoded, _ := json.Marshal(struct {
 		RendererRevision int         `json:"rendererRevision"`
 		Plan             GatewayPlan `json:"plan"`

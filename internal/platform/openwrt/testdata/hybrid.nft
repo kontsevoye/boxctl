@@ -1,5 +1,5 @@
 table inet clash {
-	comment "managed-by=boxctl/v1 plan-sha256=fa8e6b97cd35f674a1a762908f2b8bd2c1bf0bd556ff0889c35fc869a6ee4337"
+	comment "managed-by=boxctl/v1 plan-sha256=417073833e33d39e3f61db1af054c7f7a1e84ffec77ef95458c3b411840ba031"
 	set capture4 {
 		type ipv4_addr
 		flags interval
