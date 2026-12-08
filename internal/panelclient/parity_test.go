@@ -152,3 +152,18 @@ func TestWatchCancelsAndFiltersLogComponent(t *testing.T) {
 		t.Fatalf("watch: events %d, err %v", n, err)
 	}
 }
+
+func TestCanonicalPanelAuthorities(t *testing.T) {
+	for input, want := range map[string]string{
+		"HTTPS://PANEL.EXAMPLE:443/": "https://panel.example",
+		"https://panel.example:444":  "https://panel.example:444",
+		"HTTP://LOCALHOST:80":        "http://localhost",
+		"http://[::1]:80":            "http://[::1]",
+		"http://[::1]:9091/":         "http://[::1]:9091",
+	} {
+		got, err := panelOrigin(input)
+		if err != nil || got != want {
+			t.Errorf("panelOrigin(%q) = %q, %v", input, got, err)
+		}
+	}
+}

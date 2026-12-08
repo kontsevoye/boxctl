@@ -47,8 +47,12 @@ func panelOrigin(value string) (string, error) {
 		host = strings.ToLower(host)
 	}
 	port := u.Port()
+	defaultPort := "443"
+	if u.Scheme == "http" {
+		defaultPort = "80"
+	}
 	switch {
-	case port != "" && !(u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80"):
+	case port != "" && port != defaultPort:
 		host = net.JoinHostPort(host, port)
 	case strings.Contains(host, ":"):
 		host = "[" + host + "]"
