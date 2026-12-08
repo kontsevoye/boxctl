@@ -33,7 +33,17 @@ var (
 	warningStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("11"))
 )
 
-func (m *model) pageSize() int { return max(1, m.height-8) }
+func (m *model) resetHeading() string {
+	if m.screen != result || m.action.ID != "connections.reset-router" || ansi.StringWidth(m.summary) <= m.width {
+		return ""
+	}
+	// Keep each component with its outcome in narrow splits.
+	return ansi.Hardwrap(strings.ReplaceAll(m.summary, " · ", "\n"), m.width, true)
+}
+
+func (m *model) pageSize() int {
+	return max(1, m.height-8-strings.Count(m.resetHeading(), "\n"))
+}
 
 func (m *model) layoutOutput() {
 	lines := strings.Split(m.content, "\n")
@@ -173,7 +183,13 @@ func (m *model) View() tea.View {
 		extra = warningStyle.Render(plain(m.message)) + "   " + extra
 	}
 	clip := func(s string) string { return ansi.Truncate(s, m.width, "…") }
-	lines := []string{titleStyle.Render(clip("boxctl  /  " + title)), clip(sub), ""}
+	lines := []string{titleStyle.Render(clip("boxctl  /  " + title))}
+	if heading := m.resetHeading(); heading != "" {
+		lines = append(lines, strings.Split(heading, "\n")...)
+	} else {
+		lines = append(lines, clip(sub))
+	}
+	lines = append(lines, "")
 	for _, row := range rows {
 		lines = append(lines, clip(row))
 	}
