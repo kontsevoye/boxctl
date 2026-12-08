@@ -53,10 +53,7 @@ Provision the panel administrator password once in an owner-only file and config
 - verified boxctl self-updates from GitHub Releases or an offline local file,
   with an atomic swap, procd restart check, and automatic rollback;
 - export and restore of portable boxctl state;
-- fail-open cleanup that removes boxctl-owned routing state and restores DNS
-  settings when the core stops;
-- optional LAN traffic protection during manual panel restarts, controlled by
-  **Settings → Blackhole during restart** (off by default);
+- persistent gateway protection for classified TCP/UDP through core downtime, with independent core-only close and confirmed router-wide connection reset actions;
 - separate traffic, connection, CPU, and memory metrics for boxctl and the
   active proxy core.
 
@@ -67,29 +64,22 @@ boxctl targets OpenWrt systems using `firewall4`, `procd`, `nftables`, and
 `ip-full`. The installer does not import another routing manager's state. A
 fresh installation creates an isolated `/opt/boxctl` root; rerunning the
 installer upgrades that installation while preserving its state.
-`kmod-inet-diag` is installed for process-aware sing-box routing rules;
-`kmod-nft-queue` is intentionally not required because boxctl keeps sing-box
-`auto_redirect` disabled and remains the sole nftables owner.
+`kmod-inet-diag` supports process-aware sing-box rules. The APK also depends on
+`kmod-nf-conntrack-netlink` for the confirmed router-wide conntrack reset.
+Bundle installations need this kernel module for the reset action.
 
-Restart protection applies to **Restart**, **Save & restart**, and confirmed
-profile switches while a core is running. It never blocks initial startup,
-opening the panel, manual Stop, hot reload, or automatic maintenance. It
-requires disabled software/hardware flow offloading. The temporary IPv4/IPv6
-forwarding block is removed after recovery or a failed restart; a five-minute
-kernel timeout bounds it even after a manager crash. Router access stays open.
-**Settings → Network recovery → Stop core and clean firewall** removes owned
-capture, policy rules and the restart guard, restores saved dnsmasq options,
-and leaves the core stopped. The action also works after a failed restart or
-an already stopped core, independently of whether restart protection is enabled.
-Startup removes stale guards and reconciles owned capture/DNS when no live core
-is adopted. Foreign firewall state is preserved; cleanup errors stay visible.
-For local emergency recovery, run:
+**Settings → Panel → Gateway capture protection** defaults to **Enforce**,
+including upgrades whose UCI file has no `capture_guard` entry. Classified
+traffic stays protected during restarts, switches, recovery and core downtime.
+Normal firewall cleanup restores DNS and removes active capture. The
+independent guard keeps enforcing the saved classification. The optional
+**Blackhole during restart** setting adds a broader time-limited block on
+selected manual panel restarts and requires disabled flow offload.
 
-```sh
-BOXCTL_ROOT=/opt/boxctl /opt/boxctl/bin/boxctl fw guard-off
-```
-
-See [the traffic guard contract](docs/core-downtime-guard.md) for exact boundaries.
+For ordinary forwarding while the core is stopped, save **Off** in the capture
+protection setting and apply the service restart. Local recovery commands,
+offload support, migration precautions and the scope of each Connections
+action are in the [traffic guard contract](docs/core-downtime-guard.md).
 
 Endpoint bypass refresh excludes synthetic fake-IP addresses from DNS answers
 and persisted caches, including configured custom pools. This keeps provider
@@ -543,7 +533,7 @@ boxctl serve [--root PATH] [--listen ADDRESS] [--start-stopped]
 boxctl setpass
 boxctl config validate [--engine mihomo|sing-box] [--file PATH]
 boxctl engine install sing-box --file /tmp/sing-box-1.14.0-linux-arm64-musl.tar.gz [--sha256 HEX] [--root PATH]
-boxctl fw start|update|diagnose|stop
+boxctl fw start|update|diagnose|stop|guard-off|guard-restore|guard-release
 boxctl doctor [--root PATH] [--json]
 boxctl self-update check [--repo OWNER/REPO] [--root PATH]
 boxctl self-update install [--repo OWNER/REPO] [--no-restart|--full-restart] [--root PATH]

@@ -15,17 +15,19 @@ sha256_file() {
 manager="${repo_root}/dist/boxctl-linux-arm64"
 mihomo="${script_dir}/.private/mihomo-linux-arm64"
 sing_box="${script_dir}/.private/sing-box-linux-arm64"
+legacy_manager=
 image=
 output=
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		--legacy-manager) [ "$#" -ge 2 ] || die '--legacy-manager needs a file'; legacy_manager=$2; shift 2 ;;
 		--manager) [ "$#" -ge 2 ] || die '--manager needs a file'; manager=$2; shift 2 ;;
 		--core|--mihomo) [ "$#" -ge 2 ] || die "$1 needs a file"; mihomo=$2; shift 2 ;;
 		--sing-box) [ "$#" -ge 2 ] || die '--sing-box needs a file'; sing_box=$2; shift 2 ;;
 		--image) [ "$#" -ge 2 ] || die '--image needs a file'; image=$2; shift 2 ;;
 		--output) [ "$#" -ge 2 ] || die '--output needs a directory'; output=$2; shift 2 ;;
 		-h|--help)
-			printf 'usage: %s [--manager FILE] [--mihomo FILE] [--sing-box FILE] [--image FILE] [--output DIR]\n' "$0"
+			printf 'usage: %s [--manager FILE] [--legacy-manager FILE] [--mihomo FILE] [--sing-box FILE] [--image FILE] [--output DIR]\n' "$0"
 			printf '       --core FILE is retained as an alias for --mihomo FILE\n'
 			exit 0
 			;;
@@ -33,7 +35,7 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
-for command_name in qemu-system-aarch64 expect nc python3; do require_command "$command_name"; done
+for command_name in qemu-system-aarch64 expect nc python3 go; do require_command "$command_name"; done
 [ -f "$manager" ] && [ -x "$manager" ] && [ ! -L "$manager" ] || die "manager is missing or unsafe: $manager"
 [ -f "$mihomo" ] && [ -x "$mihomo" ] && [ ! -L "$mihomo" ] || die "Mihomo is missing or unsafe: $mihomo"
 [ -f "$sing_box" ] && [ -x "$sing_box" ] && [ ! -L "$sing_box" ] || die "sing-box is missing or unsafe: $sing_box"
@@ -51,6 +53,12 @@ input=$(mktemp -d "${temporary_root%/}/boxctl-integration-input.XXXXXX")
 cleanup_input() { rm -rf "$input"; }
 trap cleanup_input EXIT HUP INT TERM
 
+if [ -n "$legacy_manager" ]; then
+	[ -f "$legacy_manager" ] && [ -x "$legacy_manager" ] && [ ! -L "$legacy_manager" ] || die 'legacy manager is missing or unsafe'
+	install -m 0700 "$legacy_manager" "$input/legacy-boxctl"
+	cp "${repo_root}/packaging/openwrt/install.sh" "$input/install.sh"
+fi
+(cd "$repo_root" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o "$input/flowpeer" ./tests/integration/flowpeer)
 install -m 0700 "$manager" "$input/boxctl"
 install -m 0700 "$mihomo" "$input/mihomo"
 install -m 0700 "$sing_box" "$input/sing-box"

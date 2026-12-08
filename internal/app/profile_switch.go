@@ -133,7 +133,9 @@ func (switcher *ProfileSwitcher) Switch(ctx context.Context, target state.Active
 		engine.CleanupPreparedRuntime(prepared)
 		return err
 	}
+	commitStarted := false
 	commit := func() error {
+		commitStarted = true
 		content, readErr := switcher.Profiles.Get(target)
 		if readErr != nil {
 			return fmt.Errorf("recheck target profile before activation: %w", readErr)
@@ -161,6 +163,14 @@ func (switcher *ProfileSwitcher) Switch(ctx context.Context, target state.Active
 	}
 	_, switchErr := switcher.Lifecycle.SwitchPrepared(ctx, prepared, commit)
 	if switchErr != nil {
+		// A rejected target can already have rolled back to the verified old
+		// process. No metadata was touched before the commit callback. Leave
+		// the journal for recovery whenever either fact is uncertain.
+		snap := switcher.Lifecycle.Snapshot()
+		if !commitStarted && old != nil && snap.State == LifecycleRunning && snap.LastError == "" &&
+			preparedMatchesProfileRevision(switcher.Profiles.Layout, switcher.Profiles, snap.Prepared, *old, transition.OldRevision) {
+			return errors.Join(switchErr, switcher.remove())
+		}
 		return switchErr
 	}
 	if err := switcher.Preparer.PublishProfileState(ctx, target, transition.NewRevision); err != nil {

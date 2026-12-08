@@ -26,6 +26,10 @@ POSIX_SHELL_SCRIPTS := \
 	tests/integration/guest/run.sh \
 	tests/integration/guest/assert-readiness-dns.sh \
 	tests/integration/guest/restart-guard.sh \
+	tests/integration/guest/capture-guard-flows.sh \
+	tests/integration/guest/router-reset-flows.sh \
+	tests/integration/guest/guard-directions.sh \
+	tests/integration/guest/first-start-guard.sh \
 	tests/integration/guest/parity-mihomo.sh \
 	tests/integration/guest/parity-singbox.sh \
 	tests/integration/guest/singbox-traffic.sh \

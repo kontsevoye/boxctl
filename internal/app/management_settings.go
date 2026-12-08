@@ -19,9 +19,10 @@ import (
 const managementRestartService = "boxctl-panel-restart"
 
 type ManagementSettingsService struct {
-	UCI    openwrt.ManagementUCI
-	State  state.Store
-	Active openwrt.ManagementConfig
+	UCI          openwrt.ManagementUCI
+	State        state.Store
+	Active       openwrt.ManagementConfig
+	GuardPending func() bool
 }
 
 func (service *ManagementSettingsService) ManagementSettings(ctx context.Context) (web.ManagementSettings, error) {
@@ -33,10 +34,12 @@ func (service *ManagementSettingsService) ManagementSettings(ctx context.Context
 }
 
 func (service *ManagementSettingsService) view(snapshot openwrt.ManagementSnapshot) web.ManagementSettings {
+	pending := service.GuardPending != nil && service.GuardPending()
 	return web.ManagementSettings{
-		ManagementConfig: web.ManagementConfig(snapshot.Config), Supported: snapshot.Exists,
+		CaptureGuardApplyPending: pending,
+		ManagementConfig:         web.ManagementConfig(normalizeManagementConfig(snapshot.Config)), Supported: snapshot.Exists,
 		Revision: snapshot.Revision, PendingChanges: snapshot.Pending,
-		RestartRequired: normalizeManagementConfig(snapshot.Config) != normalizeManagementConfig(service.Active),
+		RestartRequired: pending || normalizeManagementConfig(snapshot.Config) != normalizeManagementConfig(service.Active),
 	}
 }
 
@@ -50,6 +53,10 @@ func (service *ManagementSettingsService) UpdateManagementSettings(ctx context.C
 		return view, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, lock.Unlock()) }()
+	// Older panel/API clients do not include the guard field.
+	if request.CaptureGuard == "" {
+		config.CaptureGuard = ""
+	}
 	snapshot, err := service.UCI.Save(ctx, config, request.Revision)
 	if errors.Is(err, openwrt.ErrManagementConfigConflict) {
 		return view, managementSettingsConflict()
@@ -121,6 +128,9 @@ func (service *ManagementSettingsService) procd(ctx context.Context, method stri
 }
 
 func normalizeManagementConfig(config openwrt.ManagementConfig) openwrt.ManagementConfig {
+	if config.CaptureGuard == "" {
+		config.CaptureGuard = "enforce"
+	}
 	config.PublicOrigin = strings.TrimSpace(config.PublicOrigin)
 	config.TLSCertificate = strings.TrimSpace(config.TLSCertificate)
 	config.TLSKey = strings.TrimSpace(config.TLSKey)
@@ -141,6 +151,9 @@ func normalizeManagementConfig(config openwrt.ManagementConfig) openwrt.Manageme
 }
 
 func (service *ManagementSettingsService) validate(config openwrt.ManagementConfig) error {
+	if config.CaptureGuard != "enforce" && config.CaptureGuard != "off" {
+		return &web.PublicError{Status: 400, Code: "invalid_capture_guard", Message: "Capture guard must be enforce or off"}
+	}
 	for _, value := range []string{config.PublicOrigin, config.AllowedHosts, config.TLSCertificate, config.TLSKey} {
 		if len(value) > 4096 || strings.ContainsAny(value, "\x00\r\n") {
 			return &web.PublicError{Status: http.StatusBadRequest, Code: "invalid_management_settings", Message: "Panel settings contain an invalid or oversized value"}

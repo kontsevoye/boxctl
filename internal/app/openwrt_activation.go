@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
@@ -75,10 +77,12 @@ type OpenWrtActivation struct {
 	// State contains root-scoped settings and the durable DNS backup. Locks is
 	// a system-wide namespace because nftables, policy routing, and dnsmasq are
 	// host-global even when two processes select different data roots.
-	State   state.Store
-	Locks   state.Store
-	gateway gatewayController
-	dns     dnsController
+	State            state.Store
+	Locks            state.Store
+	pendingGuardMode *string
+	guard            *captureGuard
+	gateway          gatewayController
+	dns              dnsController
 
 	mu       sync.Mutex
 	lastPlan *openwrt.GatewayPlan
@@ -105,11 +109,13 @@ func newOpenWrtActivation(root, lockRoot string, runner openwrt.Runner) (*OpenWr
 		return nil, err
 	}
 	dns := openwrt.NewDNSManager(runner)
-	return &OpenWrtActivation{Layout: layout, State: store, Locks: locks, gateway: execGateway{runner: runner}, dns: dns}, nil
+	activation := &OpenWrtActivation{Layout: layout, State: store, Locks: locks, gateway: execGateway{runner: runner}, dns: dns, guard: &captureGuard{runner: runner, file: fw4GuardFile, owner: fmt.Sprintf("boxctl:capture:v1:%.12x", sha256.Sum256([]byte(layout.Root)))}}
+	activation.guard.afterReload = activation.restoreFirewallAfterOffload
+	return activation, nil
 }
 
 func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engine.PreparedCore) error {
-	enabled, err := activation.gatewayModeEnabled()
+	enabled, err := activation.gatewayModeFor(ctx)
 	if err != nil {
 		return err
 	}
@@ -128,6 +134,9 @@ func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engi
 		if err != nil {
 			return err
 		}
+		if err := activation.protect(ctx, &plan, false); err != nil {
+			return err
+		}
 		if err := activation.gateway.Apply(ctx, plan); err != nil {
 			return err
 		}
@@ -143,13 +152,16 @@ func (activation *OpenWrtActivation) Activate(ctx context.Context, prepared engi
 // Deactivate is deliberately best-effort across both owners: a firewall
 // cleanup failure must not prevent restoration of dnsmasq, and vice versa.
 func (activation *OpenWrtActivation) Deactivate(ctx context.Context, prepared engine.PreparedCore) error {
-	if enabled, err := activation.gatewayModeEnabled(); err == nil && !enabled && !activation.hasGatewayOwnership() {
+	if enabled, err := activation.gatewayModeFor(ctx); err == nil && !enabled && !activation.hasGatewayOwnership() {
 		activation.mu.Lock()
 		activation.lastPlan = nil
 		activation.mu.Unlock()
 		return nil
 	}
 	return activation.withTransaction(ctx, false, func() error {
+		if err := activation.restoreGuardLocked(ctx); err != nil {
+			return err
+		}
 		plan, planErr := activation.planForCleanup(ctx, prepared)
 		backup, backupErr := activation.loadDNSBackup()
 		var restoreErr error
@@ -177,6 +189,37 @@ func (activation *OpenWrtActivation) Deactivate(ctx context.Context, prepared en
 		}
 		return joined
 	})
+}
+
+type rollbackGatewayKey struct{}
+type rollbackGateway struct{ active *activeGatewayState }
+
+// Settings may already contain the candidate before its restart begins.
+// Snapshot the published plan under the same lock as hotplug reconciliation.
+func (lifecycle *Lifecycle) snapshotRollbackGateway(ctx context.Context) (*rollbackGateway, error) {
+	activation, ok := lifecycle.Activation.(*OpenWrtActivation)
+	if !ok || activation.guard == nil {
+		return nil, nil
+	}
+	snapshot := &rollbackGateway{}
+	err := activation.withTransaction(ctx, false, func() error {
+		active, err := activation.loadActiveGatewayState()
+		if errors.Is(err, fs.ErrNotExist) && activation.lastPlan == nil {
+			return nil // the running generation owned no gateway
+		}
+		if err == nil {
+			snapshot.active = &active
+		}
+		return err
+	})
+	return snapshot, err
+}
+
+func (activation *OpenWrtActivation) gatewayModeFor(ctx context.Context) (bool, error) {
+	if old, _ := ctx.Value(rollbackGatewayKey{}).(*rollbackGateway); old != nil {
+		return old.active != nil, nil
+	}
+	return activation.gatewayModeEnabled()
 }
 
 func (activation *OpenWrtActivation) gatewayModeEnabled() (bool, error) {
@@ -215,11 +258,24 @@ func (activation *OpenWrtActivation) Reconcile(ctx context.Context, _ engine.Pre
 		if err != nil {
 			return err
 		}
+		if err := activation.protect(ctx, &plan, false); err != nil {
+			return err
+		}
 		if err := activation.gateway.Apply(ctx, plan); err != nil {
 			return errors.Join(err, activation.rollbackLocked(ctx, plan, backup))
 		}
 		if err := activation.dns.Apply(ctx, plan, backup); err != nil {
 			return errors.Join(err, activation.rollbackLocked(ctx, plan, backup))
+		}
+		previous := active.Plan
+		if !reflect.DeepEqual(previous, plan) {
+			if err := activation.commitRefreshedGuard(ctx, previous, plan); err != nil {
+				return err
+			}
+			active.Plan = plan
+			if err := activation.saveActiveGatewayState(active); err != nil {
+				return errors.Join(err, activation.protect(ctx, &previous, false))
+			}
 		}
 		copy := plan
 		activation.lastPlan = &copy
@@ -256,18 +312,24 @@ func (activation *OpenWrtActivation) RefreshDynamicCapture(ctx context.Context, 
 			return err
 		}
 		active.Plan = plan
+		if err := activation.protect(ctx, &plan, false); err != nil {
+			return err
+		}
 		if err := activation.gateway.Apply(ctx, plan); err != nil {
 			return err
 		}
 		if err := activation.saveActiveGatewayState(active); err != nil {
 			rollbackContext, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 			defer cancel()
-			return errors.Join(err, activation.gateway.Apply(rollbackContext, previousPlan))
+			if restoreErr := activation.gateway.Apply(rollbackContext, previousPlan); restoreErr != nil {
+				return errors.Join(err, restoreErr) // keep both plans guarded while recovery is incomplete
+			}
+			return errors.Join(err, activation.protect(rollbackContext, &previousPlan, true))
 		}
 		copy := plan
 		activation.lastPlan = &copy
 		refreshed = cloneCapturePlan(candidate)
-		return nil
+		return activation.protect(ctx, &plan, true)
 	})
 	return refreshed, err
 }
@@ -371,6 +433,11 @@ func (activation *OpenWrtActivation) buildPlan(ctx context.Context, prepared eng
 }
 
 func (activation *OpenWrtActivation) buildPlanAndState(ctx context.Context, prepared engine.PreparedCore) (openwrt.GatewayPlan, activeGatewayState, error) {
+	if old, _ := ctx.Value(rollbackGatewayKey{}).(*rollbackGateway); old != nil && old.active != nil {
+		active := *old.active
+		active.Controller = prepared.Controller
+		return active.Plan, active, nil
+	}
 	settings, err := LoadRuntimeSettings(activation.State)
 	if err != nil {
 		return openwrt.GatewayPlan{}, activeGatewayState{}, err
@@ -378,15 +445,18 @@ func (activation *OpenWrtActivation) buildPlanAndState(ctx context.Context, prep
 	var discovered openwrt.InterfaceDiscovery
 	needsLAN := settings.InterfaceMode == "explicit" && len(settings.Included) == 0 && settings.AutoDetectLAN
 	needsWAN := settings.InterfaceMode == "exclude" && settings.AutoDetectWAN
-	if needsLAN || needsWAN {
+	if needsLAN || needsWAN || settings.InterfaceMode == "exclude" {
 		discovered, err = activation.gateway.Detect(ctx)
-		if err != nil {
+		if err != nil && (needsLAN || needsWAN) {
 			return openwrt.GatewayPlan{}, activeGatewayState{}, err
 		}
 	}
 	plan, err := settings.GatewayPlan(prepared.Capture, discovered)
 	if err != nil {
 		return openwrt.GatewayPlan{}, activeGatewayState{}, err
+	}
+	if settings.InterfaceMode == "exclude" {
+		plan.GuardLANInterfaces = discovered.LANInterfaces
 	}
 	active := activeGatewayState{
 		Version: activeGatewayStateVersion, Engine: prepared.Engine,
@@ -416,12 +486,16 @@ func (activation *OpenWrtActivation) ActivePrepared(ctx context.Context) (engine
 
 func (activation *OpenWrtActivation) refreshActiveGatewayPlan(ctx context.Context, active activeGatewayState) (openwrt.GatewayPlan, error) {
 	plan := active.Plan
-	if !active.AutoDetectLAN && !active.AutoDetectWAN {
+	exclude := len(plan.IncludeInterfaces) == 0
+	if !active.AutoDetectLAN && !active.AutoDetectWAN && !exclude {
 		return plan, openwrt.Validate(plan)
 	}
 	discovered, err := activation.gateway.Detect(ctx)
-	if err != nil {
+	if err != nil && (active.AutoDetectLAN || active.AutoDetectWAN) {
 		return openwrt.GatewayPlan{}, err
+	}
+	if exclude {
+		plan.GuardLANInterfaces = discovered.LANInterfaces
 	}
 	if active.AutoDetectLAN {
 		plan.IncludeInterfaces = append([]string(nil), discovered.LANInterfaces...)

@@ -90,10 +90,17 @@ func TestManagementUCIReadsFreshValuesAndCommitsOnlyManagedOptions(t *testing.T)
 	if err != nil || before.Config.PublicOrigin != "https://old.example" {
 		t.Fatalf("read = %+v, %v", before, err)
 	}
-	config := ManagementConfig{PublicOrigin: "https://panel.example", AllowedHosts: "router.home,router.lan", TLSCertificate: "/etc/ssl/panel cert.pem", TLSKey: "/etc/ssl/key 'quoted' $(literal).pem"}
+	config := ManagementConfig{CaptureGuard: "off", PublicOrigin: "https://panel.example", AllowedHosts: "router.home,router.lan", TLSCertificate: "/etc/ssl/panel cert.pem", TLSKey: "/etc/ssl/key 'quoted' $(literal).pem"}
 	saved, err := manager.Save(context.Background(), config, before.Revision)
 	if err != nil || saved.Config != config || saved.Revision == before.Revision {
 		t.Fatalf("save = %+v, %v", saved, err)
+	}
+	legacy := config
+	legacy.CaptureGuard = ""
+	legacy.AllowedHosts = "router.lan"
+	afterLegacy, err := manager.Save(context.Background(), legacy, saved.Revision)
+	if err != nil || afterLegacy.Config.CaptureGuard != "off" || afterLegacy.Config.AllowedHosts != legacy.AllowedHosts {
+		t.Fatalf("older client's edit changed guard selection: %+v, %v", afterLegacy, err)
 	}
 	if runner.values["unknown_option"] != "keep me" {
 		t.Fatal("unrelated option changed")
@@ -115,7 +122,7 @@ func TestManagementUCIReadsFreshValuesAndCommitsOnlyManagedOptions(t *testing.T)
 }
 
 func TestManagementUCIRejectsConflictsAndDoesNotCommitPartialSaves(t *testing.T) {
-	for _, failure := range []string{"pending", "stale", "allowed_hosts", "commit"} {
+	for _, failure := range []string{"pending", "stale", "allowed_hosts", "capture_guard", "commit"} {
 		t.Run(failure, func(t *testing.T) {
 			runner := &managementUCIRunner{values: map[string]string{"public_origin": "https://old.example", "unknown_option": "keep me"}, staged: make(map[string]string)}
 			manager := ManagementUCI{Runner: runner, TempDir: t.TempDir()}
@@ -131,7 +138,7 @@ func TestManagementUCIRejectsConflictsAndDoesNotCommitPartialSaves(t *testing.T)
 			default:
 				runner.fail = failure
 			}
-			_, err = manager.Save(context.Background(), ManagementConfig{PublicOrigin: "https://new.example", AllowedHosts: "panel.example"}, before.Revision)
+			_, err = manager.Save(context.Background(), ManagementConfig{CaptureGuard: "off", PublicOrigin: "https://new.example", AllowedHosts: "panel.example"}, before.Revision)
 			if err == nil {
 				t.Fatal("failed or conflicting save was accepted")
 			}

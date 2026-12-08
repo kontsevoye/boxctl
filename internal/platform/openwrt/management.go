@@ -17,10 +17,11 @@ type ManagementConfig struct {
 	AllowedHosts   string
 	TLSCertificate string
 	TLSKey         string
+	CaptureGuard   string
 }
 
 // ManagementUCIOptions is the complete set of panel-managed UCI options.
-var ManagementUCIOptions = []string{"public_origin", "allowed_hosts", "tls_certificate", "tls_key"}
+var ManagementUCIOptions = []string{"public_origin", "allowed_hosts", "tls_certificate", "tls_key", "capture_guard"}
 
 var ErrManagementConfigConflict = errors.New("OpenWrt panel settings changed or have external pending changes")
 
@@ -91,6 +92,9 @@ func (manager ManagementUCI) Save(ctx context.Context, config ManagementConfig, 
 	if before.Pending || revision == "" || revision != before.Revision {
 		return ManagementSnapshot{}, ErrManagementConfigConflict
 	}
+	if config.CaptureGuard == "" {
+		config.CaptureGuard = before.Config.CaptureGuard
+	}
 	if before.Config == config {
 		return before, nil
 	}
@@ -99,8 +103,8 @@ func (manager ManagementUCI) Save(ctx context.Context, config ManagementConfig, 
 		return ManagementSnapshot{}, err
 	}
 	defer os.RemoveAll(delta)
-	values := []string{config.PublicOrigin, config.AllowedHosts, config.TLSCertificate, config.TLSKey}
-	previous := []string{before.Config.PublicOrigin, before.Config.AllowedHosts, before.Config.TLSCertificate, before.Config.TLSKey}
+	values := []string{config.PublicOrigin, config.AllowedHosts, config.TLSCertificate, config.TLSKey, config.CaptureGuard}
+	previous := []string{before.Config.PublicOrigin, before.Config.AllowedHosts, before.Config.TLSCertificate, before.Config.TLSKey, before.Config.CaptureGuard}
 	// The fixed section and option names are code-owned; each value is a
 	// separate argv element, never shell text or a UCI batch interpolation.
 	commands := []string{"boxctl.main=boxctl"}
@@ -167,5 +171,5 @@ func parseManagementConfig(content string) (ManagementConfig, error) {
 			}
 		}
 	}
-	return ManagementConfig{PublicOrigin: values["public_origin"], AllowedHosts: values["allowed_hosts"], TLSCertificate: values["tls_certificate"], TLSKey: values["tls_key"]}, nil
+	return ManagementConfig{PublicOrigin: values["public_origin"], AllowedHosts: values["allowed_hosts"], TLSCertificate: values["tls_certificate"], TLSKey: values["tls_key"], CaptureGuard: values["capture_guard"]}, nil
 }

@@ -105,6 +105,7 @@ type GatewayPlan struct {
 	ProxyServerCIDRs      []string
 	IncludeInterfaces     []string
 	ExcludeInterfaces     []string
+	GuardLANInterfaces    []string `json:",omitempty"`
 	BypassUIDs            []uint32
 	BypassTCPPorts        []uint16
 	BypassUDPPorts        []uint16
@@ -210,6 +211,7 @@ func normalizedPlan(plan GatewayPlan) GatewayPlan {
 	plan.BypassCIDRs = normalizeCIDRs(plan.BypassCIDRs)
 	plan.SourceBypassCIDRs = normalizeCIDRs(plan.SourceBypassCIDRs)
 	plan.ProxyServerCIDRs = normalizeCIDRs(plan.ProxyServerCIDRs)
+	plan.GuardLANInterfaces = normalizeStrings(plan.GuardLANInterfaces)
 	plan.IncludeInterfaces = normalizeStrings(plan.IncludeInterfaces)
 	plan.ExcludeInterfaces = normalizeStrings(plan.ExcludeInterfaces)
 	slices.Sort(plan.BypassUIDs)
@@ -286,7 +288,7 @@ func Validate(plan GatewayPlan) error {
 	if !interfaceName.MatchString(plan.TUNDevice) {
 		return fmt.Errorf("openwrt: invalid TUN device %q", plan.TUNDevice)
 	}
-	for _, value := range append(append([]string{}, plan.IncludeInterfaces...), plan.ExcludeInterfaces...) {
+	for _, value := range append(append(append([]string{}, plan.IncludeInterfaces...), plan.ExcludeInterfaces...), plan.GuardLANInterfaces...) {
 		if !interfaceName.MatchString(value) {
 			return fmt.Errorf("openwrt: invalid interface name %q", value)
 		}
@@ -330,7 +332,7 @@ func planDigest(plan GatewayPlan) string {
 	// Reconciliation must replace owned rules when rendering semantics change,
 	// even if the user-facing plan stays identical. Bump this revision for any
 	// incompatible renderer change so upgrades cannot retain a stale ruleset.
-	const rendererRevision = 3
+	const rendererRevision = 4
 	encoded, _ := json.Marshal(struct {
 		RendererRevision int         `json:"rendererRevision"`
 		Plan             GatewayPlan `json:"plan"`
@@ -447,11 +449,18 @@ func Render(plan GatewayPlan) (string, error) {
 }
 
 func renderAddressSet(b *strings.Builder, name string, elements []string) {
+	renderOwnedAddressSet(b, name, elements, "")
+}
+
+func renderOwnedAddressSet(b *strings.Builder, name string, elements []string, owner string) {
 	if len(elements) == 0 {
 		return
 	}
 	fmt.Fprintf(b, "\tset %s {\n", name)
 	b.WriteString("\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n")
+	if owner != "" {
+		fmt.Fprintf(b, "\t\tcomment %q\n", owner)
+	}
 	fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elements, ", "))
 	b.WriteString("\t}\n\n")
 }
@@ -481,6 +490,7 @@ func renderCommonBypass(b *strings.Builder, plan GatewayPlan, interfaceExpressio
 	b.WriteString("\t\tudp sport 67 udp dport 68 return\n")
 	b.WriteString("\t\tudp sport 68 udp dport 67 return\n")
 	if output {
+		renderLocalServiceBypass(b, plan)
 		renderProtocolPorts(b, "tcp", "sport", plan.BypassTCPPorts, false)
 		renderProtocolPorts(b, "udp", "sport", plan.BypassUDPPorts, false)
 	} else {
@@ -521,6 +531,22 @@ func renderCommonBypass(b *strings.Builder, plan GatewayPlan, interfaceExpressio
 	}
 	renderProtocolPorts(b, "tcp", "dport", plan.ProxyOnlyTCPPorts, true)
 	renderProtocolPorts(b, "udp", "dport", plan.ProxyOnlyUDPPorts, true)
+}
+
+// UDP has no passive handshake. Restrict service exemptions to replies toward
+// a known LAN and the protocol's response flag, so outbound queries from the
+// same local ports remain subject to capture after conntrack reassociation.
+func renderLocalServiceBypass(b *strings.Builder, plan GatewayPlan) {
+	lan := plan.GuardLANInterfaces
+	if len(lan) == 0 {
+		lan = plan.IncludeInterfaces
+	}
+	if len(lan) == 0 {
+		return
+	}
+	iface := quoteStrings(lan)
+	fmt.Fprintf(b, "\t\toifname { %s } udp sport %d @th,80,8 & 0x80 == 0x80 return\n", iface, plan.RouterDNSPort)
+	fmt.Fprintf(b, "\t\toifname { %s } udp sport 123 @th,64,8 & 0x07 == 4 return\n", iface)
 }
 
 func renderInterfaceBypass(b *strings.Builder, plan GatewayPlan, expression string) {

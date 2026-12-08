@@ -1,5 +1,5 @@
 table inet clash {
-	comment "managed-by=boxctl/v1 plan-sha256=955e6a3edd7413be1cf3ab0f578155babca6204ee7f3bcb52ecd2de7c045bd2c"
+	comment "managed-by=boxctl/v1 plan-sha256=b863939d97ac0e25f6605695fc44300e4b51a0cabb017939beade3a110179178"
 	set capture4 {
 		type ipv4_addr
 		flags interval
@@ -71,6 +71,8 @@ table inet clash {
 		meta mark & 0x0000ff00 != 0x00000000 return
 		udp sport 67 udp dport 68 return
 		udp sport 68 udp dport 67 return
+		oifname { "br-lan", "lan2" } udp sport 53 @th,80,8 & 0x80 == 0x80 return
+		oifname { "br-lan", "lan2" } udp sport 123 @th,64,8 & 0x07 == 4 return
 		tcp sport { 7890, 7891, 7892, 7893, 7894 } return
 		udp sport { 7890, 7891, 7892, 7893, 7894 } return
 		meta skuid @bypass_uids return

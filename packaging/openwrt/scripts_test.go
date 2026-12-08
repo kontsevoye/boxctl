@@ -106,8 +106,8 @@ func TestNativePackageUsesOpenWrtBuildSystem(t *testing.T) {
 	packageMakefile := readProjectFile(t, "packaging/openwrt/Makefile")
 	for _, required := range []string{
 		"include $(INCLUDE_DIR)/package.mk",
-		"BOXCTL_RUNTIME_DEPENDS:=+ca-bundle +dnsmasq +firewall4 +ip-full +kmod-inet-diag +kmod-nft-tproxy +kmod-tun +nftables-json +procd +ubus +uci",
-		"BOXCTL_RUNTIME_EXTRA_DEPENDS:=ca-bundle (>=0), dnsmasq (>=0), firewall4 (>=0), ip-full (>=0), kmod-inet-diag (>=0), kmod-nft-tproxy (>=0), kmod-tun (>=0), nftables-json (>=0), procd (>=0), ubus (>=0), uci (>=0)",
+		"BOXCTL_RUNTIME_DEPENDS:=+ca-bundle +dnsmasq +firewall4 +ip-full +kmod-inet-diag +kmod-nf-conntrack-netlink +kmod-nft-tproxy +kmod-tun +nftables-json +procd +ubus +uci",
+		"BOXCTL_RUNTIME_EXTRA_DEPENDS:=ca-bundle (>=0), dnsmasq (>=0), firewall4 (>=0), ip-full (>=0), kmod-inet-diag (>=0), kmod-nf-conntrack-netlink (>=0), kmod-nft-tproxy (>=0), kmod-tun (>=0), nftables-json (>=0), procd (>=0), ubus (>=0), uci (>=0)",
 		"ifeq ($(BOXCTL_PREBUILT),1)",
 		"define Package/boxctl/preinst",
 		`[ -e "$${root}/bin/boxctl" ] || fresh=1`,

@@ -2,6 +2,9 @@ config boxctl 'main'
 	# Comma-separated DNS aliases accepted during first-run administrator setup.
 	option allowed_hosts ''
 
+	# Keep classified gateway traffic from falling back to ordinary forwarding.
+	option capture_guard 'enforce'
+
 	# Externally visible origin when TLS terminates at a reverse proxy, for
 	# example https://router.example. The proxy must preserve the Host header.
 	option public_origin ''

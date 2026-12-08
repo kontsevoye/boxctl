@@ -32,6 +32,7 @@ export function ConnectionsPage() {
   const [hasSnapshot, setHasSnapshot] = useState(false)
   const [streamState, setStreamState] = useState<StreamState>('reconnecting')
   const [error, setError] = useState<APIError>()
+  const [resetResult, setResetResult] = useState('')
   const [busy, setBusy] = useState('')
   const [tab, setTab] = useState<ConnectionTab>('active')
   const [search, setSearch] = useState('')
@@ -92,6 +93,19 @@ export function ConnectionsPage() {
     }
   }
 
+  const resetRouter = async () => {
+    if (!await confirm({ title: t('routerReset'), description: t('routerResetWarning'), confirmLabel: t('routerReset'), tone: 'danger' })) return
+    setBusy('router')
+    setResetResult('')
+    try {
+      const result = await request<{status: string; core: string; conntrack: string; offload: string}>('/router/connections/reset', {
+        method: 'POST', body: JSON.stringify({ confirm: true }),
+      })
+      setResetResult([t('routerReset_' + result.status), t('routerCore_' + result.core), t('routerConntrack_' + result.conntrack), t('routerOffload_' + result.offload)].join(' · '))
+    } catch (reason) { setResetResult(asAPIError(reason).message) }
+    finally { setBusy('') }
+  }
+
   const sourceConnections = useMemo(() => selectConnectionRows(snapshot, tab), [snapshot, tab])
   const devices = useMemo(() => connectionDevices([...snapshot.active, ...(snapshot.closed ?? [])], sourceFilter), [snapshot, sourceFilter])
   const pattern = useMemo(() => {
@@ -128,7 +142,9 @@ export function ConnectionsPage() {
       {canCloseAll && <button className="du-btn du-btn-error du-btn-soft du-btn-sm connections-close-all" disabled={busy !== '' || snapshot.active.length === 0} onClick={closeAll}>
         <CircleX size={16} aria-hidden="true" />{t('closeAllConnections')}
       </button>}
+      {canPerform(capabilities, 'resetRouterConnections') && <button className="du-btn du-btn-error du-btn-outline du-btn-sm" disabled={busy !== ''} onClick={resetRouter}>{t('routerReset')}</button>}
     </>} />
+    {resetResult && <div role="status" className="du-alert">{resetResult}</div>}
     {error && <ErrorPanel error={error} />}
     {!hasSnapshot && <Loading />}
     {hasSnapshot && <>

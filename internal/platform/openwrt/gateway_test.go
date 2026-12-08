@@ -38,6 +38,21 @@ func TestPlanDigestIncludesRendererRevision(t *testing.T) {
 	}
 }
 
+func TestPlanDigestReplacesRevisionThreeOutputRules(t *testing.T) {
+	plan := normalizedPlan(goldenGatewayPlan(ModeTPROXY))
+	legacy, err := json.Marshal(struct {
+		Revision int         `json:"rendererRevision"`
+		Plan     GatewayPlan `json:"plan"`
+	}{3, plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := sha256.Sum256(legacy)
+	if planDigest(plan) == hex.EncodeToString(old[:]) {
+		t.Fatal("an adopted revision-three table would retain obsolete output rules")
+	}
+}
+
 func TestRenderGoldenModes(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []Mode{ModeTPROXY, ModeHYBRID, ModeTUN, ModeMIXED, ModeMIXED2} {

@@ -35,7 +35,7 @@ func (service FirewallService) CleanupFirewall(ctx context.Context) error {
 		lifecycle.Logger.Error("firewall recovery could not complete", "error", err)
 		return errors.Join(err, &web.PublicError{Status: http.StatusInternalServerError, Code: "firewall_cleanup_failed", Message: "Firewall cleanup could not be completed; check system logs and retry"})
 	}
-	lifecycle.Logger.Info("firewall recovery completed; core stopped and owned routing state removed")
+	lifecycle.Logger.Info("firewall recovery completed; core stopped and capture removed")
 	return nil
 }
 

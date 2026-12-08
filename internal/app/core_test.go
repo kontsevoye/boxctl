@@ -1150,3 +1150,33 @@ func TestDelayErrorsHaveSafePublicStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterResetIndependentOutcomes(t *testing.T) {
+	failure := errors.New("failure")
+	for _, test := range []struct {
+		closeErr, flushErr error
+		expected           web.RouterResetResult
+	}{
+		{nil, nil, web.RouterResetResult{Offload: "none", Status: "complete", Core: "closed", Conntrack: "flushed"}},
+		{web.ErrUnavailable, nil, web.RouterResetResult{Offload: "none", Status: "partial", Core: "unavailable", Conntrack: "flushed"}},
+		{nil, failure, web.RouterResetResult{Offload: "none", Status: "partial", Core: "closed", Conntrack: "failed"}},
+		{failure, failure, web.RouterResetResult{Offload: "none", Status: "failed", Core: "failed", Conntrack: "failed"}},
+	} {
+		calls := 0
+		result := resetRouterConnections(context.Background(), func(context.Context) error { return test.closeErr }, func(context.Context) string { return "none" }, func() error { calls++; return test.flushErr })
+		if result != test.expected || calls != 1 {
+			t.Errorf("reset=%+v calls=%d", result, calls)
+		}
+	}
+	for _, test := range []struct {
+		coreErr, trackingErr error
+		offload, status      string
+	}{
+		{nil, nil, "failed", "partial"}, {failure, failure, "retired", "partial"}, {failure, failure, "failed", "failed"},
+	} {
+		result := resetRouterConnections(context.Background(), func(context.Context) error { return test.coreErr }, func(context.Context) string { return test.offload }, func() error { return test.trackingErr })
+		if result.Status != test.status || result.Offload != test.offload {
+			t.Fatalf("reset=%+v", result)
+		}
+	}
+}

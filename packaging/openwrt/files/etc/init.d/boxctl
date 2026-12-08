@@ -17,11 +17,14 @@ start_service() {
 		logger -t boxctl "manager is not executable: $BOXCTL_BIN"
 		return 1
 	}
+	capture_guard=
 	allowed_hosts=
 	public_origin=
 	tls_certificate=
 	tls_key=
 	config_load boxctl
+	config_get capture_guard main capture_guard enforce
+	case "$capture_guard" in enforce|off) ;; *) logger -t boxctl "invalid capture_guard"; return 1 ;; esac
 	config_get allowed_hosts main allowed_hosts ''
 	config_get public_origin main public_origin ''
 	config_get tls_certificate main tls_certificate ''
@@ -40,7 +43,7 @@ start_service() {
 	else
 		procd_set_param command "$BOXCTL_BIN" serve --root "$BOXCTL_ROOT"
 	fi
-	procd_set_param env HOME="$BOXCTL_ROOT" TMPDIR="/tmp" BOXCTL_ROOT="$BOXCTL_ROOT"
+	procd_set_param env BOXCTL_CAPTURE_GUARD="$capture_guard" HOME="$BOXCTL_ROOT" TMPDIR="/tmp" BOXCTL_ROOT="$BOXCTL_ROOT"
 	[ -z "$allowed_hosts" ] || procd_append_param env BOXCTL_ALLOWED_HOSTS="$allowed_hosts"
 	[ -z "$public_origin" ] || procd_append_param env BOXCTL_PUBLIC_ORIGIN="$public_origin"
 	[ -z "$tls_certificate" ] || procd_append_param env BOXCTL_TLS="$tls_certificate,$tls_key"
@@ -50,6 +53,19 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
+}
+
+stop_service() {
+	# A full manager update can replace this script and the binary while the
+	# old daemon is still serving. Fence its published plan before SIGTERM.
+	[ -f "$BOXCTL_ROOT/.boxctl/active-gateway.json" ] || return 0
+	[ ! -f "$BOXCTL_ROOT/.boxctl/capture-guard.json" ] || return 0
+	[ "$(uci -q get boxctl.main.capture_guard)" != off ] || return 0
+	if ! BOXCTL_ROOT="$BOXCTL_ROOT" "$BOXCTL_BIN" fw guard-restore; then
+		logger -t boxctl "cannot protect previous gateway before stopping it"
+		# rc.common continues to procd_kill if a hook merely returns failure.
+		exit 1
+	fi
 }
 
 service_stopped() {

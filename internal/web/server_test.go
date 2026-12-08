@@ -2041,3 +2041,32 @@ func (s *fakeBackupService) ImportBackup(_ context.Context, backup BackupImport)
 	s.imports = append(s.imports, BackupImport{Filename: backup.Filename, Data: copyOfData})
 	return BackupImportResult{Imported: true, RestartRequired: true}, nil
 }
+
+func TestRouterResetRequiresAuthenticatedConfirmedPost(t *testing.T) {
+	calls := 0
+	handler := newTestHandler(t, Services{Credentials: fakeCredentials{}, SessionSecrets: &memorySecretStore{}, ResetRouterConnections: func(context.Context) RouterResetResult {
+		calls++
+		return RouterResetResult{Status: "partial", Core: "unavailable", Conntrack: "flushed", Offload: "retired"}
+	}})
+	cookie, csrf := login(t, handler)
+	const path = "/api/v1/router/connections/reset"
+	for _, test := range []struct {
+		method, body string
+		cookie       *http.Cookie
+		token        string
+		status       int
+	}{
+		{"POST", `{"confirm":true}`, nil, "", 401}, {"POST", `{"confirm":true}`, cookie, "", 403},
+		{"GET", "", cookie, "", 405}, {"POST", `{}`, cookie, csrf, 400}, {"POST", `{"confirm":false}`, cookie, csrf, 400},
+		{"POST", `{"confirm":"true"}`, cookie, csrf, 400},
+	} {
+		response := perform(handler, test.method, path, test.body, test.cookie, test.token)
+		if response.Code != test.status || calls != 0 {
+			t.Fatalf("invalid reset %s %s => %d calls=%d", test.method, test.body, response.Code, calls)
+		}
+	}
+	response := perform(handler, "POST", path, `{"confirm":true}`, cookie, csrf)
+	if response.Code != 200 || calls != 1 || !strings.Contains(response.Body.String(), `"conntrack":"flushed"`) || !strings.Contains(response.Body.String(), `"offload":"retired"`) {
+		t.Fatalf("reset => %d %s", response.Code, response.Body.String())
+	}
+}

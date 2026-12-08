@@ -52,8 +52,13 @@ ip route replace default via 192.168.113.2 dev "$prep_device"
 mkdir -p /tmp/resolv.conf.d
 printf 'nameserver 192.168.113.3\n' >/tmp/resolv.conf.d/resolv.conf.auto
 {
-	apk update
-	apk add ip-full kmod-tun kmod-inet-diag kmod-nft-tproxy nftables-json curl ca-bundle kmod-veth iperf3 jq socat
+	# A short repository/CDN read can leave an installed package marked broken.
+	# apk fix retries those incomplete extractions before the NIC is removed.
+	for attempt in 1 2 3; do
+		if apk update && apk add conntrack kmod-nft-offload ip-full kmod-tun kmod-inet-diag kmod-nft-tproxy nftables-json curl ca-bundle kmod-veth iperf3 jq socat && apk fix && command -v socat; then break; fi
+		[ "$attempt" -lt 3 ] || exit 1
+		sleep 1
+	done
 } >"${output}/apk.log" 2>&1 || die 'package installation failed'
 
 note 'isolating the package network'
@@ -539,7 +544,14 @@ assert_stopped() {
 
 note 'starting service and checking owned network state'
 /etc/init.d/boxctl enable
-/etc/init.d/boxctl start
+sh "$input/guest/first-start-guard.sh" "$output/first-start"
+wait_management_authentication || die 'management not available after failed first preparation'
+curl -fsS --cookie "$cookie_jar" "$api/status" | jq -e '.data.core.state=="failed"' >/dev/null || die 'fixture did not fail during first preparation'
+cp "$input/fixtures/config.yaml" "$root/config.yaml"
+if ! curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -X POST "$api/service/start" >/dev/null; then
+	capture_service_diagnostics
+	die 'could not start valid profile after failed first preparation'
+fi
 if ! wait_active; then
 	capture_service_diagnostics
 	die 'service or Mihomo did not become ready'
@@ -578,7 +590,10 @@ assert_status_resources mihomo-tagged || die 'tagged Mihomo process resource sta
 
 note 'verifying panel restart traffic guard and kernel expiry'
 sh -x "$input/guest/restart-guard.sh" "$output" "$manager_pid" "$core_pid" "$csrf_token" >"$output/restart-guard-traffic.log" 2>&1 || die 'restart guard traffic test failed'
-wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'Mihomo did not recover after guarded restart'
+wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || {
+	capture_service_diagnostics
+	die 'Mihomo did not recover after guarded restart'
+}
 core_pid=$(exact_pid "$mihomo_binary")
 
 note 'running captured and direct traffic flows'
@@ -632,6 +647,21 @@ assert_process_identity mihomo "$mihomo_binary" "$core_pid" mihomo-return
 assert_engine_dataplane mihomo mihomo-return
 assert_dns_upstream mihomo-return
 
+if [ -x "$input/legacy-boxctl" ]; then
+	note 'installing actual revision-three output rules before manager adoption'
+	curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -H 'Content-Type: application/json' -X PUT \
+		--data '{"interceptRouterOutput":true}' "$api/settings" >/dev/null
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'output interception not ready before adoption'
+	core_pid=$(exact_pid "$mihomo_binary")
+	nft -n list table inet clash >"$output/adoption-new-before.nft"
+	grep -q 'udp sport 123' "$output/adoption-new-before.nft" || die 'new output response classification missing'
+	BOXCTL_ROOT="$root" "$input/legacy-boxctl" fw update
+	nft -n list table inet clash >"$output/adoption-old.nft"
+	grep -q 'managed-by=boxctl' "$output/adoption-old.nft" || die 'old renderer did not retain table ownership'
+	if grep -q 'udp sport 123' "$output/adoption-old.nft"; then die 'legacy binary did not install its old output rules'; fi
+	[ "$(exact_pid "$mihomo_binary")" = "$core_pid" ] || die 'legacy table installation disrupted the core'
+fi
+
 note 'checking automatic recovery after an unrequested manager crash'
 crashed_manager_pid=$manager_identity
 surviving_core_pid=$core_pid
@@ -669,6 +699,21 @@ mkdir -p "${output}/manager-crash-traffic"
 "$input/guest/traffic.sh" "${output}/manager-crash-traffic" "$manager_pid" "$core_pid" || \
 	die 'captured or direct traffic failed after manager crash recovery'
 
+if [ -x "$input/legacy-boxctl" ]; then
+	nft -n list table inet clash >"$output/adoption-restored.nft"
+	grep -q 'udp sport 123' "$output/adoption-restored.nft" || die 'adoption retained obsolete output rules'
+	for phase in new-before old restored; do
+		sed -n '/comment "managed-by=/p' "$output/adoption-$phase.nft" >"$output/adoption-$phase.marker"
+		[ -s "$output/adoption-$phase.marker" ] || die 'missing adopted table marker'
+	done
+	cmp "$output/adoption-new-before.marker" "$output/adoption-restored.marker" || die 'adoption changed the committed plan'
+	if cmp -s "$output/adoption-old.marker" "$output/adoption-restored.marker"; then die 'obsolete renderer revision survived adoption'; fi
+	curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -H 'Content-Type: application/json' -X PUT \
+		--data '{"interceptRouterOutput":false}' "$api/settings" >/dev/null
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'core unavailable after output fixture'
+	core_pid=$(exact_pid "$mihomo_binary")
+fi
+
 note 'checking repeated core API hot reload with runtime files outside Mihomo home'
 reload_core_pid=$core_pid
 reload_core_identity=$(jq -er '.identity' "$process_state")
@@ -705,10 +750,18 @@ mkdir -p "${output}/hot-reload-traffic"
 "$input/guest/traffic.sh" "${output}/hot-reload-traffic" "$manager_pid" "$core_pid" || \
 	die 'captured or direct traffic failed after hot reload and adoption'
 
-note 'checking stop and second start'
+note 'checking legacy gateway migration, stop and second start'
+# A previous release published the active gateway, but had no persistent guard.
+# Retain its live capture while recreating that upgrade state in the fixture.
+[ -s "$root/.boxctl/active-gateway.json" ] || die 'missing legacy input'
+rm "$root/.boxctl/capture-guard.json" /etc/nftables.d/88-boxctl-capture-guard.nft
+nft delete table inet boxctl_capture_guard
 /etc/init.d/boxctl stop
 assert_stopped
 assert_dns_restored first-stop
+[ -s "$root/.boxctl/capture-guard.json" ] || die 'legacy plan was lost on stop'
+nft list table inet boxctl_capture_guard >"$output/legacy-stop-guard.nft"
+[ -s /etc/nftables.d/88-boxctl-capture-guard.nft ] || die 'missing boot guard after migration'
 /etc/init.d/boxctl start
 wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'service did not recover after a second start'
 core_pid=$(exact_pid "$mihomo_binary")
@@ -772,5 +825,55 @@ note 'checking final cleanup'
 /etc/init.d/boxctl stop
 assert_stopped
 assert_dns_restored final-stop
+if [ -x "$input/legacy-boxctl" ]; then
+	note 'checking failed bundle upgrade against a running pre-guard manager'
+	BOXCTL_ROOT="$root" "$root/bin/boxctl" fw guard-release
+	cp "$input/legacy-boxctl" "$root/bin/boxctl"
+	chmod 700 "$root/bin/boxctl"
+	rm -f /var/run/boxctl/capture-guard-mode
+	sed '/^stop_service() {/,/^}/d' "$input/openwrt-files/etc/init.d/boxctl" >/etc/init.d/boxctl
+	/etc/init.d/boxctl start
+	wait_management_authentication || die 'legacy manager unavailable'
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'legacy gateway unavailable'
+	mkdir -p /tmp/bundle-rollback
+	cp "$input/install.sh" /tmp/bundle-rollback/
+	cp -R "$input/openwrt-files" /tmp/bundle-rollback/files
+	printf '\nenable() { return 1; }\n' >>/tmp/bundle-rollback/files/etc/init.d/boxctl
+	if sh /tmp/bundle-rollback/install.sh "$input/boxctl" >"$output/installer-rollback.log" 2>&1; then die 'faulted upgrade succeeded'; fi
+	grep -q 'restoring the previous' "$output/installer-rollback.log" || die 'installer did not attempt rollback'
+	if grep -q 'recovery needs attention' "$output/installer-rollback.log"; then die 'legacy rollback guard cleanup failed'; fi
+	cmp "$input/legacy-boxctl" "$root/bin/boxctl" || die 'previous manager binary not restored'
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'legacy rollback not healthy'
+	[ ! -e "$root/.boxctl/capture-guard.json" ] && [ ! -e /etc/nftables.d/88-boxctl-capture-guard.nft ] || die 'unmanaged guard artifact after rollback'
+	nft list table inet fw4 >"$output/installer-rollback-fw4.nft"
+	if nft list table inet boxctl_capture_guard >/dev/null 2>&1 || nft list table inet boxctl_capture_replies >/dev/null 2>&1 || grep -q boxctl_guard_ "$output/installer-rollback-fw4.nft"; then die 'unmanaged kernel guard after rollback'; fi
+	mkdir -p "$output/installer-rollback-traffic"
+	"$input/guest/traffic.sh" "$output/installer-rollback-traffic" "$manager_pid" "$core_pid" || die 'failed transfer on restored legacy dataplane'
+	note 'checking guard retention when the restored legacy gateway cannot be verified'
+	cp /etc/init.d/boxctl /tmp/legacy-working-init
+	cp "$root/.boxctl/settings" /tmp/legacy-working-settings
+	cp "$root/.boxctl/active-gateway.json" /tmp/legacy-stale-generation
+	cat >>/etc/init.d/boxctl <<'BROKEN_LEGACY_START'
+
+start_service() {
+	cp /tmp/legacy-stale-generation /opt/boxctl/.boxctl/active-gateway.json
+	sed -i 's/^OPERATING_MODE=.*/OPERATING_MODE=server/' /opt/boxctl/.boxctl/settings
+	return 1
+}
+BROKEN_LEGACY_START
+	if sh /tmp/bundle-rollback/install.sh "$input/boxctl" >"$output/installer-unrecovered.log" 2>&1; then die 'faulted legacy restore unexpectedly succeeded'; fi
+	grep -q 'recovery needs attention' "$output/installer-unrecovered.log" || die 'installer silently released an unverified legacy gateway'
+	# The legacy saved-server diagnose command can return 0 with no report.
+	[ -z "$(BOXCTL_ROOT="$root" "$root/bin/boxctl" fw diagnose)" ] || die 'expected legacy empty diagnosis'
+	[ -s /etc/nftables.d/88-boxctl-capture-guard.nft ] && [ -s "$root/.boxctl/capture-guard.json" ] || die 'persistent protection disappeared on failed legacy recovery'
+	nft list table inet boxctl_capture_guard >"$output/installer-unrecovered-guard.nft" || die 'kernel protection disappeared on failed legacy recovery'
+	cp /tmp/legacy-working-init /etc/init.d/boxctl
+	cp /tmp/legacy-working-settings "$root/.boxctl/settings"
+	/etc/init.d/boxctl start
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'manual old release recovery failed'
+	BOXCTL_ROOT="$root" "$root/bin/boxctl" fw diagnose >"$output/installer-recovered.json" || die 'legacy generation not recovered'
+	BOXCTL_ROOT="$root" "$input/boxctl" fw guard-release
+	/etc/init.d/boxctl stop
+fi
 printf 'service_start=true\npassword_login=true\nstatus_resources=true\nengine_profiles=true\ndns_upstream=true\nmihomo_traffic=true\nsing_box_switch=true\nsing_box_identity=true\nsing_box_traffic=true\nmihomo_return=true\nmanager_crash_recovery=true\ncore_hot_reload=true\nhot_reload_adoption=true\nservice_restart=true\nservice_reload=true\npanel_firewall_recovery=true\nstale_startup_cleanup=true\ncleanup=true\n' >"${output}/result.txt"
 note 'all integration checks passed'

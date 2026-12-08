@@ -1094,6 +1094,7 @@ func (s *Server) handleCoreRoute(w http.ResponseWriter, r *http.Request) {
 		if capabilities.Actions == nil {
 			capabilities.Actions = map[string]bool{}
 		}
+		capabilities.Actions["resetRouterConnections"] = s.services.ResetRouterConnections != nil
 		capabilities.Actions["cleanupFirewall"] = s.services.Firewall != nil
 		writeData(w, http.StatusOK, capabilities)
 	case "reload":
@@ -1483,6 +1484,29 @@ func validDelayTestURL(value string) bool {
 	default:
 		return false
 	}
+}
+
+func (s *Server) handleRouterReset(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	if s.services.ResetRouterConnections == nil {
+		writeUnsupported(w, r)
+		return
+	}
+	var request struct {
+		Confirm bool `json:"confirm"`
+	}
+	if !s.decodeJSON(w, r, &request) {
+		return
+	}
+	if !request.Confirm {
+		writeAPIError(w, r, http.StatusBadRequest, "confirmation_required", "Router-wide reset requires explicit confirmation")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	defer cancel()
+	writeData(w, http.StatusOK, s.services.ResetRouterConnections(ctx))
 }
 
 func (s *Server) handleCoreConnections(w http.ResponseWriter, r *http.Request, segments []string) {

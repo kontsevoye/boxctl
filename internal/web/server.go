@@ -333,6 +333,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/fake-ip-whitelist/regenerate", s.handleFakeIPWhitelistRegenerate)
 	s.mux.HandleFunc("/api/v1/backups/export", s.handleBackupExport)
 	s.mux.HandleFunc("/api/v1/backups/import", s.handleBackupImport)
+	s.mux.HandleFunc("/api/v1/router/connections/reset", s.handleRouterReset)
 	s.mux.HandleFunc("/api/v1/core", s.handleCore)
 	s.mux.HandleFunc("/api/v1/core/", s.handleCoreRoute)
 	s.mux.HandleFunc("/api/v1/external-dashboard", s.handleExternalDashboard)

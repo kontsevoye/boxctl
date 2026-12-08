@@ -11,14 +11,16 @@ type ManagementConfig struct {
 	AllowedHosts   string `json:"allowedHosts"`
 	TLSCertificate string `json:"tlsCertificate"`
 	TLSKey         string `json:"tlsKey"`
+	CaptureGuard   string `json:"captureGuard"`
 }
 
 type ManagementSettings struct {
 	ManagementConfig
-	Supported       bool   `json:"supported"`
-	Revision        string `json:"revision"`
-	PendingChanges  bool   `json:"pendingChanges"`
-	RestartRequired bool   `json:"restartRequired"`
+	Supported                bool   `json:"supported"`
+	Revision                 string `json:"revision"`
+	PendingChanges           bool   `json:"pendingChanges"`
+	RestartRequired          bool   `json:"restartRequired"`
+	CaptureGuardApplyPending bool   `json:"captureGuardApplyPending,omitempty"`
 }
 
 type ManagementSettingsUpdate struct {
