@@ -38,6 +38,46 @@ func TestProbeDNSRequiresMatchingValidResponse(t *testing.T) {
 	if err := probeDNSWithTimeout(context.Background(), serverFailure, 500*time.Millisecond); err == nil || !strings.Contains(err.Error(), "failure response code") {
 		t.Fatalf("SERVFAIL response error = %v", err)
 	}
+
+	unrelated := startFakeDNSResponder(t, func([]byte) []byte { return []byte("ACK") })
+	if err := probeDNSWithTimeout(context.Background(), unrelated, 500*time.Millisecond); err == nil || !strings.Contains(err.Error(), "header is truncated") {
+		t.Fatalf("unrelated UDP response error = %v", err)
+	}
+}
+
+func TestProbeDNSUsesTXTAndRejectsMismatchedQuestions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func([]byte)
+		want string
+	}{
+		{"matching NXDOMAIN", func([]byte) {}, ""},
+		{"case-normalized echo", func(b []byte) { b[13] = 'B' }, ""},
+		{"unrelated name", func(b []byte) { b[13] = 'x' }, "question name"},
+		{"address question", func(b []byte) { b[len(b)-3] = 1 }, "type or class"},
+		{"other class", func(b []byte) { b[len(b)-1] = 3 }, "type or class"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startFakeDNSResponder(t, func(query []byte) []byte {
+				if got := binary.BigEndian.Uint16(query[len(query)-4:]); got != 16 {
+					t.Errorf("readiness QTYPE = %d, want TXT (16)", got)
+				}
+				response := append([]byte(nil), query...)
+				binary.BigEndian.PutUint16(response[2:4], 0x8183)
+				tc.edit(response)
+				return response
+			})
+			err := probeDNSWithTimeout(context.Background(), server, 500*time.Millisecond)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("probe error = %v, want %q", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestProbeDNSDisabledAndNonresponsive(t *testing.T) {

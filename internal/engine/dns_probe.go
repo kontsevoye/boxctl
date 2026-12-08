@@ -12,13 +12,14 @@ import (
 	"time"
 )
 
-const defaultDNSProbeTimeout = time.Second
+const (
+	defaultDNSProbeTimeout = time.Second
+	dnsProbeTypeTXT        = 16
+)
 
-// ProbeDNS verifies that the local listener can complete a fresh recursive DNS
-// request, rather than only checking that a UDP socket can be connected. A
-// random name below the reserved .invalid TLD avoids both cache-only success
-// and queries for real hostnames. NOERROR and NXDOMAIN prove a usable response;
-// resolver failure codes do not.
+// ProbeDNS checks for a matching NOERROR or NXDOMAIN response from the local
+// DNS endpoint. A fresh TXT question under .invalid avoids allocating a fake
+// address in the proxy core. A resolver may answer .invalid locally.
 func ProbeDNS(ctx context.Context, endpoint DNSEndpoint) error {
 	return probeDNSWithTimeout(ctx, endpoint, defaultDNSProbeTimeout)
 }
@@ -97,7 +98,7 @@ func dnsProbeQuery() ([]byte, uint16, string, error) {
 	query = append(query, label...)
 	query = append(query, byte(len("invalid")))
 	query = append(query, "invalid"...)
-	query = append(query, 0, 0, 1, 0, 1) // root terminator, A, IN
+	query = append(query, 0, 0, dnsProbeTypeTXT, 0, 1) // root terminator, TXT, IN
 	return query, id, queryName, nil
 }
 
@@ -130,13 +131,13 @@ func validateDNSResponse(message []byte, queryID uint16, queryName string) error
 	if err != nil {
 		return fmt.Errorf("parse question name: %w", err)
 	}
-	if name != queryName {
+	if !strings.EqualFold(name, queryName) {
 		return errors.New("response question name does not match")
 	}
 	if offset+4 > len(message) {
 		return errors.New("question is truncated")
 	}
-	if binary.BigEndian.Uint16(message[offset:offset+2]) != 1 || binary.BigEndian.Uint16(message[offset+2:offset+4]) != 1 {
+	if binary.BigEndian.Uint16(message[offset:offset+2]) != dnsProbeTypeTXT || binary.BigEndian.Uint16(message[offset+2:offset+4]) != 1 {
 		return errors.New("response question type or class does not match")
 	}
 	offset += 4
