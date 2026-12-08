@@ -5,12 +5,12 @@ The integration baseline is `0d3a8483c7b9091a75947b2fc12e517024581be4`. Track na
 | Track | Deliverable | Dependencies | Last verified state |
 | --- | --- | --- | --- |
 | Diagnostics API | Fixed read-only doctor and firewall checks | Shared by CLI, TUI and MCP | Accepted at `a48bf46`, full `make check` passed |
-| History | Continuously observed recent closures in `docs/connection-history.md` | Running engine generation and lifecycle | In development |
-| CLI | Authenticated client, command inventory and action matrix in `docs/cli-parity.md` | Panel API, router reset contract | In development |
-| TUI | Interactive Bubble Tea views and actions in `docs/tui.md` | CLI action catalogue and client | Submitted at `eef790c`, under independent review |
-| Gateway | Lifecycle protection, Connections reset, test evidence in `docs/core-downtime-guard.md` | Existing gateway ownership, fw4 and package lifecycle | In development |
-| MCP | Shipped stdio entry point, schemas, tool inventory in `docs/mcp.md` | CLI client and router reset contract | Initial review of `f7c8954` requested schema, coverage and error-reporting changes |
-| Runtime audit | Sanitized observations and any reproducible fixes in `docs/runtime-audit.md` | Read-only access to retained logs | Investigation assigned |
+| History | Continuously observed recent closures in `docs/connection-history.md` | Running engine generation and lifecycle | Accepted at `1689e07`, integrated as `b186d53`. First-client filtering, reconnect and applied-revision tracking verified |
+| CLI | Authenticated client, command inventory and action matrix in `docs/cli-parity.md` | Panel API, router reset contract | 91 actions at `1f09c8e`. Review requested input, legacy compatibility, filtering and sorting corrections |
+| TUI | Interactive Bubble Tea views and actions in `docs/tui.md` | CLI action catalogue and client | Accepted at `eb6e778` after PTY regression checks for secret masking, asynchronous paste and session expiry |
+| Gateway | Lifecycle protection, Connections reset, test evidence in `docs/core-downtime-guard.md` | Existing gateway ownership, fw4 and package lifecycle | Software-offloaded IPv4/IPv6 flows exercised in OpenWrt. Continuous-send reset and rollback/hotplug findings under review |
+| MCP | Shipped stdio entry point, schemas, tool inventory in `docs/mcp.md` | CLI client and router reset contract | Authenticated reset and UCI adapters accepted at `dc40754`. Headless provisioning, passkey removal and offload result coverage in progress |
+| Runtime audit | Sanitized observations and any reproducible fixes in `docs/runtime-audit.md` | Read-only access to retained logs | Accepted at `0400d12` and integrated as `c4ecd4f` |
 
 ## CLI and TUI acceptance
 
@@ -34,11 +34,11 @@ Trace all callers of teardown/activation, crash handling, restart, reload, core 
 
 In an isolated OpenWrt network, establish synthetic flows before transitions, initiate flows during the gap and retry after recovery. Observe at the direct egress and at the intended path for TCP and UDP over IPv4 and IPv6. Check established/offloaded flows for persistent bypass. Exercise both engines. Confirm router management remains reachable. Report supported and unverified hardware paths.
 
-Keep the existing core close operation. The distinct authenticated router reset uses `POST /api/v1/router/connections/reset` with explicit confirmation. Report core-close and namespace conntrack results separately, including partial failure. Describe actual effects on NAT, existing sockets, offloaded flows and reconnects. Verify UI, CLI and MCP against the same contract, using only the isolated network.
+Keep the existing core close operation. The distinct authenticated router reset uses `POST /api/v1/router/connections/reset` with explicit confirmation. Report core-close and namespace conntrack results separately, including partial failure. Verify the manual reset with continuously transmitting established streams. Measure direct egress after the acknowledged reset with loose TCP tracking, native IPv6 without NAT and software flow offload. Report whether a pre-existing unintended bypass stops and what permits a new connection. Describe actual effects on NAT, existing sockets, offloaded flows and reconnects. Verify UI, CLI and MCP against the same contract, using only the isolated network.
 
 ## MCP acceptance
 
-Use the shipped command over stdio with a remote authenticated panel client. Enumerate typed tool schemas. Exercise the protocol with an independent client, verify effects of reads and writes, authentication/CSRF failures and destructive confirmation. Verify status, diagnostics, configs, rules, groups, connection scopes and both reset operations. Tools may invoke only their documented management operations.
+Use the shipped command over stdio with a remote authenticated panel client. Enumerate typed tool schemas. Exercise the protocol with an independent client, verify effects of reads and writes, authentication/CSRF failures and destructive confirmation. Verify status, diagnostics, configs, rules, groups, connection scopes and both reset operations. Verify initial setup and password re-verification for passkey removal using protected host credentials. Document the authenticator interaction for registering a passkey. Tools may invoke only their documented management operations.
 
 ## Runtime audit acceptance
 
@@ -55,3 +55,5 @@ Record versions, active engine, uptimes, event window and available rotations. C
 - The baseline release binary matched the published SHA-256 `aa86cb90d7c878b49d84c8f7bb5f50fa4e7e810d47af867223a23781d4c1b27b`. The unmodified integration suite passed in OpenWrt 25.12.5 with Mihomo 1.19.34 and sing-box 1.14.8, including traffic, hot reload, core switches, manager crash recovery and cleanup.
 - Diagnostics review identified generation mixing, lock cancellation and false failures for converted rule sets. The follow-up review identified resolver access during offline validation and a missing outbound check. Regression tests exercise writer contention during readiness, cancellation, offline provider validation and private-error suppression. The final review accepted `a48bf46` after race-enabled tests.
 - A native Mac CLI queried status on a separate OpenWrt 25.12.5 VM through an SSH tunnel with host-key verification. The Mac MCP process negotiated stdio, read status, created a synthetic rule list, read it back and deleted it. Each process logged in using the panel password file. The panel was the baseline release for this compatibility run.
+- Connection history review covered EventSource recovery from 503/429, retirement after an applied reload whose supervisor record could not be saved, and saved-versus-running revision status. The independent recheck verified the first CLI and MCP queries on both engine adapters and all five revision tracking outcomes under the Go race detector.
+- In a disposable combined build, macOS also ran an SDK-independent MCP client through host-key-verified SSH directly to the installed ARM64 executable. It negotiated stdio, read status, created a synthetic rule list, verified its contents and deleted it.
