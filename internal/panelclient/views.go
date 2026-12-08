@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"regexp"
 	"slices"
@@ -93,25 +92,19 @@ func project(id string, p map[string]string, data json.RawMessage) (json.RawMess
 			}
 		}
 		return json.Marshal(out)
-	case "connections.reset-router", "config.validate", "profiles.validate", "diagnostics.doctor", "diagnostics.firewall":
+	case "connections.reset-router":
+		_, err := ParseRouterReset(data)
+		return data, err
+	case "config.validate", "profiles.validate", "diagnostics.doctor", "diagnostics.firewall":
 		var r struct {
-			Status  string
-			Offload string
-			Valid   bool
-			OK      *bool
-			Checks  []struct{ OK bool }
+			Valid  bool
+			OK     *bool
+			Checks []struct{ OK bool }
 		}
 		if err := json.Unmarshal(data, &r); err != nil {
 			return nil, err
 		}
 		switch id {
-		case "connections.reset-router":
-			if r.Offload == "failed" {
-				return data, fmt.Errorf("router connection reset status %q: offload retirement failed", r.Status)
-			}
-			if r.Status != "complete" {
-				return data, fmt.Errorf("router connection reset status %q", r.Status)
-			}
 		case "diagnostics.firewall":
 			if r.OK == nil || !*r.OK {
 				return data, errors.New("firewall diagnostics reported a failure")

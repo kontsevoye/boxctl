@@ -241,6 +241,10 @@ func pretty(raw json.RawMessage) string {
 	if raw = bytes.TrimSpace(raw); len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return "Completed."
 	}
+	return formatJSON(raw)
+}
+
+func formatJSON(raw json.RawMessage) string {
 	var b bytes.Buffer
 	if json.Indent(&b, raw, "", "  ") == nil {
 		return b.String()

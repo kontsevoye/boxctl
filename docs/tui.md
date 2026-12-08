@@ -43,7 +43,7 @@ Writes open a review showing the method, route and supplied values. Destructive 
 
 A failure clears the line filter and displays the error and all returned details. Passwords, write-only source URLs, share links and subscription headers are masked in secret-bearing editors and request reviews. After an interrupted mutation, inspect the current panel state before retrying.
 
-A confirmed router reset reports `status`, `core`, `conntrack` and `offload`. The summary keeps all three component outcomes visible while you filter a successful response. Partial and failed resets show the summary and the full, unfiltered response. The example below shows that the core closed its connections and the kernel acknowledged the conntrack flush, but retiring the offloaded forwarding state failed.
+A confirmed router reset reports `status`, `core`, `conntrack` and `offload`. The summary keeps all three component outcomes visible while you filter a successful response. The TUI shows success only for `status: complete`, `core: closed`, `conntrack: flushed` and an explicit `offload: retired` or `offload: none`. Partial, failed, incomplete and contradictory reports show the error and the full, unfiltered response. A legacy panel that omits an outcome shows that component as **unreported**. Duplicate fields and case variants such as `offload` and `OFFLOAD` appear as **ambiguous**. An invalid or unknown value also leaves the reset unconfirmed. Reviewing a report sends no further request. The example below shows that the core closed its connections and the kernel acknowledged the conntrack flush, but retiring the offloaded forwarding state failed.
 
 ```json
 {"status":"partial","core":"closed","conntrack":"flushed","offload":"failed"}

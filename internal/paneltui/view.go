@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/kontsevoye/boxctl/internal/panelclient"
 )
 
 // Remote strings and pasted form values must never become terminal commands.
@@ -229,22 +230,15 @@ func (m *model) submitLabel() string {
 // Keep the panel's reset outcomes visible even when the response is filtered.
 // A request that never reached the panel has no component outcomes to display.
 func summarizeReset(raw string) string {
-	var r struct{ Core, Conntrack, Offload string }
-	if json.Unmarshal([]byte(raw), &r) != nil {
+	if raw == "" {
 		return ""
 	}
-	var parts []string
-	if r.Core != "" {
-		parts = append(parts, "Core "+r.Core)
+	report, _ := panelclient.ParseRouterReset(json.RawMessage(raw))
+	outcome := func(value string) string {
+		return ansi.Truncate(strings.ReplaceAll(plain(value), "\n", " "), 24, "…")
 	}
-	if r.Conntrack != "" {
-		parts = append(parts, "Conntrack "+r.Conntrack)
-	}
-	if r.Offload != "" {
-		parts = append(parts, "Offload "+r.Offload)
-	}
-	line := plain(strings.Join(parts, " · "))
-	return strings.ReplaceAll(line, "\n", " ")
+	return "Reported status " + outcome(report.Status) + " · Core " + outcome(report.Core) +
+		" · Conntrack " + outcome(report.Conntrack) + " · Offload " + outcome(report.Offload)
 }
 
 func summarizeStatus(raw string) string {
