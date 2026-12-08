@@ -8,7 +8,7 @@
   white-space: nowrap;
 }
 
-.connections-close-all {
+.connections-bulk-action {
   display: inline-flex;
   align-items: center;
   gap: .45rem;
@@ -224,7 +224,7 @@
     min-height: 2rem;
   }
 
-  .connections-close-all {
+  .connections-bulk-action {
     width: 100%;
     justify-content: center;
   }

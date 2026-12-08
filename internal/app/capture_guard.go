@@ -71,7 +71,7 @@ func (guard *captureGuard) current(ctx context.Context, name string) (string, er
 	return "", errors.New("refusing to modify foreign capture guard table")
 }
 
-var guardObjectName = regexp.MustCompile(`^boxctl_guard_([0-9]+_)?(original|reply|forward|output|capture4|bypass4|source4|servers4|admin4|admin6|admin_output)$`)
+var guardObjectName = regexp.MustCompile(`^boxctl_guard_([0-9]+_)?(original|reply|forward|output|routed_output|capture4|bypass4|source4|servers4|admin4|admin6|admin_output)$`)
 
 func (guard *captureGuard) retireBootChains(ctx context.Context, release bool) error {
 	// fw4 can retain empty chains and sets across reload. List all objects

@@ -68,6 +68,19 @@ func RenderCaptureGuard(plan GatewayPlan, generation int, owner string) (string,
 	b.WriteString("}\n")
 	if plan.InterceptOutput {
 		fmt.Fprintf(&b, "chain %soutput {\ntype filter hook output priority -11; policy accept;\ncomment %q\n", prefix, owner)
+		// OUTPUT's hook state still names the original device after policy rerouting.
+		// Check capture marks at POSTROUTING, where oif is the actual egress.
+		var routed strings.Builder
+		checkEgress := func(mark uint32, device string) {
+			fmt.Fprintf(&b, "meta mark 0x%08x return\n", mark)
+			fmt.Fprintf(&routed, "meta mark 0x%08x oifname != %q counter drop\n", mark, device)
+		}
+		if usesTProxyTCP(plan.Mode) || usesTProxyUDP(plan.Mode) {
+			checkEgress(plan.TProxyMark, "lo")
+		}
+		if usesTUN(plan.Mode) {
+			checkEgress(plan.TUNMark, plan.TUNDevice)
+		}
 		b.WriteString("oifname \"lo\" return\nfib daddr type local return\n")
 		if usesTUN(plan.Mode) {
 			fmt.Fprintf(&b, "oifname %q return\n", plan.TUNDevice)
@@ -86,6 +99,11 @@ func RenderCaptureGuard(plan GatewayPlan, generation int, owner string) (string,
 		}
 		renderGuardDestinations(&b, plan, prefix, "daddr", "dport", true)
 		b.WriteString("}\n")
+		if routed.Len() > 0 {
+			fmt.Fprintf(&b, "chain %srouted_output {\ntype filter hook postrouting priority -11; policy accept;\ncomment %q\n", prefix, owner)
+			b.WriteString(routed.String())
+			b.WriteString("}\n")
+		}
 	}
 	return b.String(), nil
 }

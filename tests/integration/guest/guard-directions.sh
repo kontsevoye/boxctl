@@ -172,6 +172,43 @@ probe unknown-direct6 direct 6 '[fd41:1::2]' '[fd41:2::2]' 18768
 apply '. + {GuardLANInterfaces:[],CaptureCIDRs:[],CaptureCIDRsConfigured:false,BypassCIDRs:["192.168.111.102/32","192.0.2.10/32"]}'
 probe unknown-broad-direct direct 4 192.168.111.102 192.0.2.10 18768
 nft list table inet boxctl_capture_replies >"$out/passive-sockets.nft"
+# Reproduce the updater's local TCP connection. The original route points to
+# the origin; mark-based policy routing reinjects via lo. Both guard copies
+# must admit local delivery and block the same mark if that route disappears.
+ip -n bgr-origin addr add 192.0.2.68/32 dev bgr-origin
+apply '. + {Mode:"tproxy", CaptureCIDRs:["192.0.2.68/32"]}'
+fw4 reload
+socat TCP4-LISTEN:18769,bind=127.0.0.1,ip-transparent,reuseaddr,fork 'SYSTEM:echo captured' &
+pids="$pids $!"
+ip netns exec bgr-origin socat TCP4-LISTEN:18768,bind=192.0.2.68,reuseaddr,fork "SYSTEM:touch $out/update-bypass; echo bypass" &
+pids="$pids $!"
+ip route add local 192.0.2.68/32 dev lo table 299
+ip rule add pref 950 fwmark 1 lookup 299
+nft -f - <<'NFT'
+table inet boxctl_update_fixture {
+ chain mark_update {
+  type route hook output priority mangle; policy accept;
+  ip daddr 192.0.2.68 tcp dport 18768 meta mark set 1
+ }
+ chain capture_update {
+  type filter hook prerouting priority mangle; policy accept;
+  iifname lo meta mark 1 tcp dport 18768 tproxy ip to 127.0.0.1:18769
+ }
+}
+NFT
+sleep 1
+echo probe | socat -T3 - TCP4:192.0.2.68:18768,connect-timeout=3 >"$out/update-response"
+grep -qx captured "$out/update-response"
+ip rule del pref 950 fwmark 1 lookup 299
+ip route del local 192.0.2.68/32 dev lo table 299
+if echo probe | socat -T2 - TCP4:192.0.2.68:18768,connect-timeout=2; then exit 1; fi
+[ ! -e "$out/update-bypass" ]
+nft list chain inet boxctl_capture_guard boxctl_guard_routed_output >"$out/update-egress.nft"
+nft list chain inet fw4 boxctl_guard_routed_output >>"$out/update-egress.nft"
+grep -Eq 'oifname != "lo" counter packets [1-9][0-9]* bytes' "$out/update-egress.nft"
+nft delete table inet boxctl_update_fixture
+ip -n bgr-origin addr del 192.0.2.68/32 dev bgr-origin
+
 echo 'recover actual plan' >>"$out/phases"
 cp "$out/previous.json" "$snapshot"
 restore

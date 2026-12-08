@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronRight, CircleX, Search, X } from 'lucide-react'
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronRight, CircleX, Network, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { APIError, request } from '../api'
 import { watchConnectionStream } from '../connection-stream'
@@ -139,10 +139,12 @@ export function ConnectionsPage() {
         <span className={streamState === 'open' ? 'status-dot good' : 'status-dot warning'} />
         {streamState === 'open' ? t('live') : t('reconnecting')}
       </div>
-      {canCloseAll && <button className="du-btn du-btn-error du-btn-soft du-btn-sm connections-close-all" disabled={busy !== '' || snapshot.active.length === 0} onClick={closeAll}>
+      {canCloseAll && <button className="du-btn du-btn-error du-btn-soft du-btn-sm connections-bulk-action" disabled={busy !== '' || snapshot.active.length === 0} onClick={closeAll}>
         <CircleX size={16} aria-hidden="true" />{t('closeAllConnections')}
       </button>}
-      {canPerform(capabilities, 'resetRouterConnections') && <button className="du-btn du-btn-error du-btn-outline du-btn-sm" disabled={busy !== ''} onClick={resetRouter}>{t('routerReset')}</button>}
+      {canPerform(capabilities, 'resetRouterConnections') && <button className="du-btn du-btn-error du-btn-soft du-btn-sm connections-bulk-action" disabled={busy !== ''} onClick={resetRouter}>
+        <Network size={16} aria-hidden="true" />{t('routerReset')}
+      </button>}
     </>} />
     {resetResult && <div role="status" className="du-alert">{resetResult}</div>}
     {error && <ErrorPanel error={error} />}

@@ -38,6 +38,17 @@ func TestCaptureGuardForwardAndReplyClassification(t *testing.T) {
 		if strings.Contains(body, `oifname "clash-tun" return`) != usesTUN(mode) {
 			t.Fatalf("incorrect tunnel exemption for %s", mode)
 		}
+		for _, route := range []struct {
+			fence string
+			want  bool
+		}{
+			{`meta mark 0x00000001 oifname != "lo" counter drop`, mode != ModeTUN && mode != ModeMIXED2},
+			{`meta mark 0x00000003 oifname != "clash-tun" counter drop`, usesTUN(mode)},
+		} {
+			if strings.Contains(body, route.fence) != route.want {
+				t.Errorf("incorrect postrouting fence for %s: %s", mode, route.fence)
+			}
+		}
 		if strings.Contains(body, "ct direction reply") || !strings.Contains(body, "meta skuid { 104 } return") {
 			t.Fatal("management reply or UID exemption missing")
 		}
