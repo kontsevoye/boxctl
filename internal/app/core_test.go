@@ -100,6 +100,24 @@ func newCoreBackendFake() *coreBackendFake {
 	return &coreBackendFake{logs: make(chan engine.LogEntry, 32)}
 }
 
+func (fake *coreBackendFake) connectionObserver() (*connectionObserver, error) {
+	return nil, engine.ErrNotRunning
+}
+
+// withTestObserver exercises the same generation ownership as the daemon.
+func withTestObserver(t *testing.T, backend *coreBackendFake, names ConnectionNameResolver) *EngineHost {
+	t.Helper()
+	host, err := NewEngineHost(map[string]CoreBackend{state.EngineMihomo: backend}, nil, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+	if err := host.SetAdopted(state.EngineMihomo); err != nil {
+		t.Fatal(err)
+	}
+	return host
+}
+
 func (fake *coreBackendFake) Capabilities() engine.Capabilities {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -235,7 +253,33 @@ func (fake *coreBackendFake) StreamConnections(ctx context.Context, _ time.Durat
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	return fake.connectionStream, fake.connectionStreamErr
+	if fake.connectionStreamErr != nil {
+		return nil, fake.connectionStreamErr
+	}
+	stream := make(chan engine.ConnectionsSnapshot, 1)
+	source := fake.connectionStream
+	if source == nil {
+		stream <- fake.connections
+	}
+	go func() {
+		defer close(stream)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case sample, ok := <-source:
+				if !ok {
+					return
+				}
+				select {
+				case stream <- sample:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return stream, nil
 }
 
 func (fake *coreBackendFake) CloseConnection(ctx context.Context, id string) error {
@@ -574,7 +618,7 @@ func TestCoreServiceTranslatesControlDTOs(t *testing.T) {
 	backend.rules = []engine.Rule{{Type: "DOMAIN-SUFFIX", Payload: "example.test", Proxy: "A", Size: 17}}
 	lifecycle := &Lifecycle{snap: LifecycleSnapshot{State: LifecycleRunning, Prepared: engine.PreparedCore{Engine: "mihomo"}}}
 	preparer := &corePreparerFake{}
-	service, err := NewCoreService(lifecycle, preparer, backend, CoreServiceOptions{})
+	service, err := NewCoreService(lifecycle, preparer, withTestObserver(t, backend, nil), CoreServiceOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +693,7 @@ func TestCoreServiceStreamsConnectionsAndDerivesRates(t *testing.T) {
 	backend.connectionStream = snapshots
 	service, err := NewCoreService(
 		&Lifecycle{snap: LifecycleSnapshot{State: LifecycleRunning}},
-		&corePreparerFake{}, backend, CoreServiceOptions{},
+		&corePreparerFake{}, withTestObserver(t, backend, nil), CoreServiceOptions{},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -661,19 +705,6 @@ func TestCoreServiceStreamsConnectionsAndDerivesRates(t *testing.T) {
 		CapturedAt:  base,
 		Connections: []engine.Connection{{ID: "stable", Upload: 100, Download: 200}},
 	}
-	snapshots <- engine.ConnectionsSnapshot{
-		CapturedAt: base.Add(2 * time.Second), DownloadTotal: 1_500, UploadTotal: 1_200, Memory: 4_096,
-		Connections: []engine.Connection{
-			{ID: "stable", Upload: 300, Download: 700},
-			{ID: "new", Upload: 900, Download: 800},
-		},
-	}
-	snapshots <- engine.ConnectionsSnapshot{
-		CapturedAt: base.Add(3 * time.Second), DownloadTotal: 1_600, UploadTotal: 1_300, Memory: 4_200,
-		Connections: []engine.Connection{{ID: "new", Upload: 950, Download: 900}},
-	}
-	close(snapshots)
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	stream, err := service.StreamConnections(ctx)
@@ -681,7 +712,19 @@ func TestCoreServiceStreamsConnectionsAndDerivesRates(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := <-stream
+	snapshots <- engine.ConnectionsSnapshot{
+		CapturedAt: base.Add(2 * time.Second), DownloadTotal: 1_500, UploadTotal: 1_200, Memory: 4_096,
+		Connections: []engine.Connection{
+			{ID: "stable", Upload: 300, Download: 700},
+			{ID: "new", Upload: 900, Download: 800},
+		},
+	}
 	second := <-stream
+	snapshots <- engine.ConnectionsSnapshot{
+		CapturedAt: base.Add(3 * time.Second), DownloadTotal: 1_600, UploadTotal: 1_300, Memory: 4_200,
+		Connections: []engine.Connection{{ID: "new", Upload: 950, Download: 900}},
+	}
+
 	third := <-stream
 	if len(first.Active) != 1 || first.Active[0].UploadRateBytes != 0 || first.Active[0].DownloadRateBytes != 0 {
 		t.Fatalf("first snapshot = %#v", first)

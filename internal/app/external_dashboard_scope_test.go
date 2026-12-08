@@ -226,7 +226,7 @@ func (fake *controllerBackendFake) ActiveControllerEndpoint() (engine.Controller
 func TestEngineHostExternalDashboardFollowsRunningController(t *testing.T) {
 	mihomo := &controllerBackendFake{coreBackendFake: newCoreBackendFake(), endpoint: engine.ControllerEndpoint{BaseURL: "http://127.0.0.1:9090", Secret: "mihomo"}}
 	singBox := &controllerBackendFake{coreBackendFake: newCoreBackendFake(), endpoint: engine.ControllerEndpoint{BaseURL: "http://127.0.0.1:9091", Secret: "sing-box"}}
-	host, err := NewEngineHost(map[string]CoreBackend{state.EngineMihomo: mihomo, state.EngineSingBox: singBox}, nil)
+	host, err := NewEngineHost(map[string]CoreBackend{state.EngineMihomo: mihomo, state.EngineSingBox: singBox}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

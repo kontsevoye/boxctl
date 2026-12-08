@@ -2,10 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/kontsevoye/boxctl/internal/engine"
 	"github.com/kontsevoye/boxctl/internal/state"
 	"github.com/kontsevoye/boxctl/internal/web"
 )
@@ -170,5 +174,109 @@ func TestConfigServiceValidationDefaultsControllerToLoopback(t *testing.T) {
 	}
 	if _, err := os.Lstat(recorder.request.RuntimeDir); !os.IsNotExist(err) {
 		t.Fatalf("private validation directory survived: %v", err)
+	}
+}
+
+func TestSaveProfileConfigReportsAppliedReloadRevision(t *testing.T) {
+	persistErr := errors.Join(engine.ErrReloadStateNotSaved, errors.New("supervisor write failed"))
+	rejected := errors.New("controller rejected the reload")
+	for _, tc := range []struct {
+		name          string
+		reloadErr     error
+		breakRegistry bool
+		wantApplied   bool
+		publicCode    string
+	}{
+		{name: "applied and recorded", wantApplied: true},
+		{name: "applied with supervisor error", reloadErr: persistErr, wantApplied: true, publicCode: "reload_state_not_saved"},
+		{name: "native rejection", reloadErr: rejected},
+		{name: "applied with revision error", breakRegistry: true, wantApplied: true, publicCode: "applied_revision_not_saved"},
+		{name: "both records failed", reloadErr: persistErr, breakRegistry: true, wantApplied: true, publicCode: "reload_state_and_revision_not_saved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			_, config := newRuleListServiceWithConfig(t, "mode: rule\n")
+			preparer := config.Preparer
+			revisions, err := NewProfileRevisionStore(preparer.Layout.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := preparer.PrepareActive(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lifecycle := &Lifecycle{snap: LifecycleSnapshot{State: LifecycleRunning, Prepared: before}}
+			backend := newCoreBackendFake()
+			backend.capabilities.HotReload = true
+			backend.reloadErr = tc.reloadErr
+			core, err := NewCoreService(lifecycle, preparer, backend, CoreServiceOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer core.Close()
+			config.Lifecycle, config.Revisions = lifecycle, revisions
+			config.OnReload = core.reloadIfRunning
+			if tc.breakRegistry {
+				// Fail the registry access after the pending revision is written
+				// and the real reload callback has returned its outcome.
+				config.OnReload = func(ctx context.Context) (bool, error) {
+					applied, err := core.reloadIfRunning(ctx)
+					if writeErr := revisions.State.Write(profileRevisionsPath, []byte("{broken"), 0o600); writeErr != nil {
+						t.Fatal(writeErr)
+					}
+					return applied, err
+				}
+			}
+			profile, err := preparer.Profiles.Current()
+			if err != nil {
+				t.Fatal(err)
+			}
+			newContent := "mode: direct\n"
+			newRevision := contentRevision([]byte(newContent))
+			result, err := config.SaveProfileConfig(ctx, profileID(profile), web.RawConfigUpdate{
+				Content: newContent, Revision: before.SourceRevision, Apply: configApplyReload,
+			})
+			wantErr := tc.reloadErr != nil || tc.breakRegistry
+			if (err != nil) != wantErr || (tc.reloadErr != nil && !errors.Is(err, tc.reloadErr)) {
+				t.Fatalf("save error = %v, want original reload error %v", err, tc.reloadErr)
+			}
+			if tc.publicCode != "" {
+				var public *web.PublicError
+				if !errors.As(err, &public) || public.Code != tc.publicCode {
+					t.Fatalf("public error = %v, want %s", err, tc.publicCode)
+				}
+			}
+			if result.Applied != tc.wantApplied || (tc.wantApplied && (result.Revision != newRevision || result.ReloadRequired)) {
+				t.Fatalf("save result = %+v", result)
+			}
+			wantRevision := before.SourceRevision
+			if tc.wantApplied {
+				wantRevision = newRevision
+			}
+			if got := lifecycle.Snapshot().Prepared.SourceRevision; got != wantRevision {
+				t.Fatalf("running revision = %s, want %s", got, wantRevision)
+			}
+			if tc.breakRegistry {
+				var invalidJSON *json.SyntaxError
+				if !errors.As(err, &invalidJSON) {
+					t.Fatalf("lost revision registry cause: %v", err)
+				}
+				return
+			}
+			doc, err := config.ProfileConfig(ctx, profileID(profile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			statusService := &StatusService{Lifecycle: lifecycle, Profiles: preparer.Profiles, Revisions: revisions}
+			status, err := statusService.Status(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantPending := !tc.wantApplied
+			if doc.Content != newContent || doc.AppliedRevision != wantRevision || doc.Pending != wantPending ||
+				status.RestartRequired != wantPending || slices.Contains(status.PendingChanges, "profile_config") != wantPending {
+				t.Fatalf("applied revision %s, profile pending=%v, status pending=%v, restart=%v", doc.AppliedRevision, doc.Pending, status.PendingChanges, status.RestartRequired)
+			}
+		})
 	}
 }

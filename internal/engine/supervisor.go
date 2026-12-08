@@ -537,7 +537,7 @@ func (s *externalProcessSupervisor) replacePrepared(prepared PreparedCore) (Prep
 	// fails. This preserves the previous Mihomo driver's failure semantics.
 	s.prepared = clonePreparedCore(prepared)
 	if err := s.writeProcessStateValues(s.pid, s.processIdentity, s.executable, s.argv, s.startedAt, prepared); err != nil {
-		return previous, err
+		return previous, errors.Join(ErrReloadStateNotSaved, err)
 	}
 	return previous, nil
 }

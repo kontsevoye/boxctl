@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronRight, CircleX, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { APIError, connectionsStreamURL, request } from '../api'
+import { APIError, request } from '../api'
+import { watchConnectionStream } from '../connection-stream'
 import { useAppRefreshSignal } from '../app-events'
 import { useApp } from '../app-context'
 import { canPerform } from '../capabilities'
@@ -41,20 +42,26 @@ export function ConnectionsPage() {
   const appRevision = useAppRefreshSignal()
 
   useEffect(() => {
-    const source = new EventSource(connectionsStreamURL(), { withCredentials: true })
-    source.onopen = () => setStreamState('open')
-    source.onerror = () => setStreamState('reconnecting')
-    source.addEventListener('connections', (event) => {
-      try {
-        const next = parseConnectionsEvent((event as MessageEvent<string>).data)
-        setSnapshot((current) => mergeConnectionSnapshots(current, next))
-        setHasSnapshot(true)
-        setError(undefined)
-      } catch (reason) {
-        setError(new APIError(0, 'invalid_stream_payload', reason instanceof Error ? reason.message : String(reason)))
-      }
+    const resetStream = () => {
+      setSnapshot(emptySnapshot)
+      setHasSnapshot(false)
+      setExpanded('')
+      setStreamState('reconnecting')
+    }
+    resetStream()
+    return watchConnectionStream({
+      open: () => setStreamState('open'),
+      disconnect: resetStream,
+      connections: (event) => {
+        try {
+          setSnapshot(parseConnectionsEvent(event.data))
+          setHasSnapshot(true)
+          setError(undefined)
+        } catch (reason) {
+          setError(new APIError(0, 'invalid_stream_payload', reason instanceof Error ? reason.message : String(reason)))
+        }
+      },
     })
-    return () => source.close()
   }, [appRevision])
 
   const close = async (connection: Connection) => {
@@ -273,15 +280,6 @@ export function connectionDevices(connections: Connection[], selected?: Connecti
     }
   }
   return [...devices.values()].sort((left, right) => left.label.localeCompare(right.label, undefined, { numeric: true }))
-}
-
-export function mergeConnectionSnapshots(previous: ConnectionStreamSnapshot, next: ConnectionStreamSnapshot): ConnectionStreamSnapshot {
-  const activeIDs = new Set(next.active.map((connection) => connection.id))
-  const closed = [...(next.closed ?? []), ...(previous.closed ?? [])]
-    .filter((connection) => !activeIDs.has(connection.id))
-    .filter((connection, index, all) => all.findIndex((candidate) => candidate.id === connection.id) === index)
-    .slice(0, 500)
-  return { ...next, closed }
 }
 
 function endpointWithPort(value: string, port?: string): string {

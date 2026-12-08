@@ -19,6 +19,9 @@ var (
 	// ErrUnsupported identifies an operation that the active engine does not
 	// advertise through Capabilities.
 	ErrUnsupported = errors.New("engine capability is unsupported")
+	// ErrReloadStateNotSaved means the native reload took effect and the
+	// supervisor owns the new runtime, but could not save its process record.
+	ErrReloadStateNotSaved = errors.New("core reload applied but process state was not saved")
 	// ErrAlreadyRunning is returned when Start would replace a live process.
 	ErrAlreadyRunning = errors.New("engine is already running")
 	// ErrNotRunning is returned when an operation requires a live process.

@@ -1065,7 +1065,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 			return active.Engine
 		}
 		return state.EngineMihomo
-	})
+	}, newConnectionNameResolver(connectionNameResolverOptions{}))
 	if err != nil {
 		return nil, err
 	}
@@ -1217,7 +1217,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 	}
 
 	services := web.Services{Credentials: credentials, Status: &StatusService{
-		Lifecycle: lifecycle, Profiles: mihomoPreparer.Profiles, Control: host, Host: host,
+		Lifecycle: lifecycle, Profiles: mihomoPreparer.Profiles, Host: host,
 		Revisions: profilesService.Revisions, Switcher: switcher, StartedAt: time.Now().UTC(), ManagerUpdates: managerUpdates,
 	}}
 	diagnostics := &remoteDiagnostics{root: root, actions: NewActions(ActionOptions{Runner: runner})}
@@ -1361,9 +1361,8 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 	var coreService *CoreService
 	if !options.NoCore {
 		coreService, err = NewCoreService(lifecycle, enginePreparer, host, CoreServiceOptions{
-			CoreName:        "core",
-			SelectedEngine:  func() string { return selectedProfileEngine(mihomoPreparer.Profiles) },
-			ConnectionNames: newConnectionNameResolver(connectionNameResolverOptions{}),
+			CoreName:       "core",
+			SelectedEngine: func() string { return selectedProfileEngine(mihomoPreparer.Profiles) },
 		})
 		if err != nil {
 			return nil, err
@@ -1400,12 +1399,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		services.ExternalDashboardHTTP = dashboard
 		settingsService.ExternalDashboardChanged = dashboard.cancelRequests
 		automaticUpdates = NewAutomaticCoreUpdates(mihomoPreparer.State, updates, logger)
-		configService.OnReload = func(callbackContext context.Context) (bool, error) {
-			if lifecycle.Snapshot().State != LifecycleRunning {
-				return false, nil
-			}
-			return true, coreService.Reload(callbackContext)
-		}
+		configService.OnReload = coreService.reloadIfRunning
 	}
 	services.SystemLogs = SystemLogs{Ring: ring}
 	services.ConvertedRules = ConvertedRulesService{Converter: converter, Lifecycle: lifecycle}

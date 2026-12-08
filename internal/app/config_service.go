@@ -34,11 +34,11 @@ type ConfigService struct {
 	ValidateEngine func(context.Context, string, []byte) error
 	MutationMu     *sync.Mutex
 	// OnChanged restarts a running lifecycle after a validated config change.
-	// OnReload asks the core to use its native reload endpoint. Their bool
-	// reports whether the new config became live; stopped services return false
-	// without error so the API can surface ReloadRequired honestly.
+	// Its boolean reports a restart attempt and an error may mean rollback.
 	OnChanged func(context.Context) (bool, error)
-	OnReload  func(context.Context) (bool, error)
+	// OnReload reports whether the core applied the config, including when a
+	// subsequent process-state write failed. A stopped service returns false, nil.
+	OnReload func(context.Context) (bool, error)
 }
 
 const (
@@ -345,13 +345,10 @@ func (service *ConfigService) SaveProfileConfig(ctx context.Context, id string, 
 	case apply == configApplyRestart && service.OnChanged != nil:
 		applied, err = service.OnChanged(ctx)
 	}
-	if err != nil {
+	// A restart callback can report that a restart was attempted even when it
+	// failed. Only a native reload can report an applied config with an error.
+	if err != nil && !(apply == configApplyReload && applied) {
 		return web.ConfigSaveResult{}, fmt.Errorf("configuration was saved but %s failed: %w", apply, err)
-	}
-	if applied && service.Revisions != nil {
-		if err := service.Revisions.MarkAppliedRevision(context.WithoutCancel(ctx), entry.ActiveProfile, newRevision); err != nil {
-			return web.ConfigSaveResult{}, fmt.Errorf("configuration is live but applied revision could not be recorded: %w", err)
-		}
 	}
 	info, _ := os.Stat(entry.Path)
 	result := web.ConfigSaveResult{
@@ -361,7 +358,18 @@ func (service *ConfigService) SaveProfileConfig(ctx context.Context, id string, 
 	if info != nil {
 		result.UpdatedAt = info.ModTime().UTC()
 	}
-	return result, nil
+	if applied && service.Revisions != nil {
+		recordErr := service.Revisions.MarkAppliedRevision(context.WithoutCancel(ctx), entry.ActiveProfile, newRevision)
+		if recordErr != nil {
+			public := &web.PublicError{Status: http.StatusInternalServerError, Code: "applied_revision_not_saved", Message: "The configuration is live, but its applied profile revision could not be saved"}
+			if errors.Is(err, engine.ErrReloadStateNotSaved) {
+				public.Code = "reload_state_and_revision_not_saved"
+				public.Message = "The running core applied the reload, but its process state and applied profile revision could not be saved"
+			}
+			return result, errors.Join(public, err, recordErr)
+		}
+	}
+	return result, err
 }
 
 func (service *ConfigService) profileEntry(id string) (state.ProfileEntry, error) {

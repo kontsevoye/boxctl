@@ -6,7 +6,6 @@ import {
   displayConnectionEndpoint,
   displayConnectionHost,
   displayConnectionSource,
-  mergeConnectionSnapshots,
   nextConnectionSort,
   parseConnectionsEvent,
   selectConnectionRows,
@@ -93,26 +92,6 @@ describe('Connections stream payload', () => {
     expect(displayConnectionSource({ sourceHostname: 'phone.lan', sourceIP: '192.168.69.42', sourcePort: '53120' })).toBe('phone.lan (192.168.69.42):53120')
     expect(displayConnectionSource({ sourceHostname: 'nas.lan', sourceIP: 'fd00::42', sourcePort: '443' })).toBe('nas.lan ([fd00::42]):443')
     expect(displayConnectionSource({ source: '192.168.69.42:53120' })).toBe('192.168.69.42:53120')
-  })
-
-  it('retains bounded closed history across an automatic EventSource reconnect', () => {
-    const previous = {
-      ...emptySnapshot(),
-      closed: [{ id: 'closed-before-reconnect', closedAt: '2026-08-26T12:00:00Z' }],
-    }
-    const next = {
-      ...emptySnapshot(),
-      active: [{ id: 'active-now' }],
-      closed: [{ id: 'closed-after-reconnect', closedAt: '2026-08-26T12:01:00Z' }],
-    }
-    expect(mergeConnectionSnapshots(previous, next).closed?.map((connection) => connection.id)).toEqual([
-      'closed-after-reconnect',
-      'closed-before-reconnect',
-    ])
-
-    expect(mergeConnectionSnapshots(previous, { ...next, active: [{ id: 'closed-before-reconnect' }] }).closed?.map((connection) => connection.id)).toEqual([
-      'closed-after-reconnect',
-    ])
   })
 
   it('uses sensible defaults for a new column and toggles the current column', () => {

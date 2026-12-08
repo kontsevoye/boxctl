@@ -115,17 +115,19 @@ type EngineHost struct {
 	backends map[string]CoreBackend
 	selected func() string
 
-	opMu    sync.Mutex
-	mu      sync.RWMutex
-	running string
-	epoch   atomic.Uint64
-	logs    chan engine.LogEntry
-	logCtx  context.Context
-	cancel  context.CancelFunc
-	logWG   sync.WaitGroup
+	opMu            sync.Mutex
+	mu              sync.RWMutex
+	running         string
+	observer        *connectionObserver
+	connectionNames ConnectionNameResolver
+	epoch           atomic.Uint64
+	logs            chan engine.LogEntry
+	ctx             context.Context
+	cancel          context.CancelFunc
+	logWG           sync.WaitGroup
 }
 
-func NewEngineHost(backends map[string]CoreBackend, selected func() string) (*EngineHost, error) {
+func NewEngineHost(backends map[string]CoreBackend, selected func() string, names ConnectionNameResolver) (*EngineHost, error) {
 	if len(backends) == 0 {
 		return nil, errors.New("engine host requires at least one backend")
 	}
@@ -138,8 +140,8 @@ func NewEngineHost(backends map[string]CoreBackend, selected func() string) (*En
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	host := &EngineHost{
-		backends: copyBackends, selected: selected, logs: make(chan engine.LogEntry, 1024),
-		logCtx: ctx, cancel: cancel,
+		backends: copyBackends, selected: selected, connectionNames: names, logs: make(chan engine.LogEntry, 1024),
+		ctx: ctx, cancel: cancel,
 	}
 	for id, backend := range copyBackends {
 		host.logWG.Add(1)
@@ -152,7 +154,12 @@ func (host *EngineHost) Close() error {
 	if host == nil || host.cancel == nil {
 		return nil
 	}
+	host.opMu.Lock()
 	host.cancel()
+	host.mu.Lock()
+	host.stopObserverLocked()
+	host.mu.Unlock()
+	host.opMu.Unlock()
 	host.logWG.Wait()
 	return nil
 }
@@ -161,7 +168,7 @@ func (host *EngineHost) forwardLogs(id string, source <-chan engine.LogEntry) {
 	defer host.logWG.Done()
 	for {
 		select {
-		case <-host.logCtx.Done():
+		case <-host.ctx.Done():
 			return
 		case entry, ok := <-source:
 			if !ok {
@@ -182,6 +189,8 @@ func (host *EngineHost) Backend(id string) (CoreBackend, bool) {
 }
 
 func (host *EngineHost) SetAdopted(id string) error {
+	host.opMu.Lock()
+	defer host.opMu.Unlock()
 	if _, ok := host.backends[id]; !ok {
 		return fmt.Errorf("unknown adopted engine %q", id)
 	}
@@ -190,9 +199,38 @@ func (host *EngineHost) SetAdopted(id string) error {
 	if host.running != "" && host.running != id {
 		return engine.ErrAlreadyRunning
 	}
+	host.setGenerationLocked(id)
+	return nil
+}
+
+// setGenerationLocked retires the old observer before publishing a new epoch.
+// The collector uses the concrete driver, never this host's mutable routing.
+func (host *EngineHost) setGenerationLocked(id string) {
+	host.stopObserverLocked()
 	host.running = id
 	host.epoch.Add(1)
-	return nil
+	if backend := host.backends[id]; backend != nil && host.ctx.Err() == nil && backend.Capabilities().Connections {
+		host.observer = newConnectionObserver(host.ctx, backend, host.connectionNames)
+	}
+}
+
+func (host *EngineHost) stopObserverLocked() {
+	if host.observer != nil {
+		host.observer.stop()
+		host.observer = nil
+	}
+}
+
+func (host *EngineHost) connectionObserver() (*connectionObserver, error) {
+	host.mu.RLock()
+	defer host.mu.RUnlock()
+	if host.running == "" || host.ctx.Err() != nil {
+		return nil, engine.ErrNotRunning
+	}
+	if host.observer == nil {
+		return nil, engine.ErrUnsupported
+	}
+	return host.observer, nil
 }
 
 func (host *EngineHost) RunningEngine() string {
@@ -245,9 +283,8 @@ func (host *EngineHost) Start(ctx context.Context, prepared engine.PreparedCore)
 		return err
 	}
 	host.mu.Lock()
-	host.running = prepared.Engine
+	host.setGenerationLocked(prepared.Engine)
 	host.mu.Unlock()
-	host.epoch.Add(1)
 	return nil
 }
 
@@ -266,10 +303,9 @@ func (host *EngineHost) Stop(ctx context.Context) error {
 	}
 	host.mu.Lock()
 	if host.running == id {
-		host.running = ""
+		host.setGenerationLocked("")
 	}
 	host.mu.Unlock()
-	host.epoch.Add(1)
 	return nil
 }
 
@@ -283,11 +319,14 @@ func (host *EngineHost) Reload(ctx context.Context, prepared engine.PreparedCore
 	if prepared.Engine != id {
 		return fmt.Errorf("%w: cannot reload %q runtime with %q config", engine.ErrUnsupported, id, prepared.Engine)
 	}
-	if err := backend.Reload(ctx, prepared); err != nil {
+	err = backend.Reload(ctx, prepared)
+	if err != nil && !errors.Is(err, engine.ErrReloadStateNotSaved) {
 		return err
 	}
-	host.epoch.Add(1)
-	return nil
+	host.mu.Lock()
+	host.setGenerationLocked(id)
+	host.mu.Unlock()
+	return err
 }
 
 func (host *EngineHost) Health(ctx context.Context) (engine.HealthStatus, error) {

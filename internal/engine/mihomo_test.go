@@ -551,3 +551,39 @@ func processExists(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
+
+func TestMihomoReloadReportsAppliedConfigWhenProcessRecordFails(t *testing.T) {
+	dir := t.TempDir()
+	binary, _, _ := writeFakeMihomo(t, dir)
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("mode: rule\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/configs" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	// A regular file as the parent makes the state write fail on any platform.
+	driver := NewMihomoDriver(MihomoOptions{HTTPClient: srv.Client(), ProcessStatePath: filepath.Join(path, "state.json")})
+	prepared, err := driver.Prepare(t.Context(), PrepareRequest{
+		BinaryPath: binary, SourceConfigPath: path, RuntimeDir: dir,
+		Controller: ControllerEndpoint{BaseURL: srv.URL},
+		Capture:    CapturePlan{TCP: ProtocolCapture{Method: CaptureTPROXY, Port: 7894}, UDP: ProtocolCapture{Method: CaptureTPROXY, Port: 7894}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := driver.supervisor
+	s.pid, s.processIdentity, s.executable, s.argv, s.startedAt = 42, "fixture", binary, []string{binary}, time.Now()
+	err = driver.Reload(t.Context(), prepared)
+	if !errors.Is(err, ErrReloadStateNotSaved) || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("native reload with failed process-state write = %v", err)
+	}
+	_, _, active, _, _ := s.snapshot()
+	if active.RuntimeConfigPath != prepared.RuntimeConfigPath {
+		t.Fatal("supervisor lost the applied runtime")
+	}
+}

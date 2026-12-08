@@ -151,12 +151,12 @@ func TestCoreServiceEnrichesConnectionSourceWithoutReplacingRawIP(t *testing.T) 
 	backend := newCoreBackendFake()
 	backend.capabilities = engine.Capabilities{Connections: true}
 	backend.connections = engine.ConnectionsSnapshot{Connections: []engine.Connection{{
-		ID: "named", Metadata: engine.ConnectionMetadata{SourceIP: "192.168.69.42", SourcePort: "54321"},
+		ID: "named", Metadata: engine.ConnectionMetadata{SourceIP: "192.0.2.42", SourcePort: "54321"},
 	}}}
 	service, err := NewCoreService(
 		&Lifecycle{snap: LifecycleSnapshot{State: LifecycleRunning}},
-		&corePreparerFake{}, backend,
-		CoreServiceOptions{ConnectionNames: connectionNameResolverStub{"192.168.69.42": "phone.home."}},
+		&corePreparerFake{}, withTestObserver(t, backend, connectionNameResolverStub{"192.0.2.42": "phone.example."}),
+		CoreServiceOptions{},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func TestCoreServiceEnrichesConnectionSourceWithoutReplacingRawIP(t *testing.T) 
 		t.Fatalf("Connections() = %#v, %v", connections, err)
 	}
 	connection := connections[0]
-	if connection.Source != "192.168.69.42:54321" || connection.SourceHostname != "phone.home." || connection.SourceIP != "192.168.69.42" {
+	if connection.Source != "192.0.2.42:54321" || connection.SourceHostname != "phone.example." || connection.SourceIP != "192.0.2.42" {
 		t.Fatalf("named connection = %#v", connection)
 	}
 }

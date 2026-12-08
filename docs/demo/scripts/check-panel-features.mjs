@@ -119,6 +119,14 @@ export async function checkPanelFeatures({ page, shot, clickText, assertText, pa
   await page.keyboard.press('Backspace');
   await page.evaluate(() => [...document.querySelectorAll('[role=tab]')].find((tab) => tab.textContent.startsWith('Closed'))?.click());
   await assertText('20 of 20');
+  // Every event includes the server's full history, including after a generation switch.
+  const closed = state.connections.closed;
+  state.connections.closed = [];
+  emitConnections();
+  await page.waitForFunction(() => document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Closed 0');
+  state.connections.closed = closed;
+  emitConnections();
+  await assertText('20 of 20');
   assert.equal(await page.$('.connections-close-one'), null, 'Closed rows must not offer a close action');
   await page.evaluate(() => [...document.querySelectorAll('[role=tab]')].find((tab) => tab.textContent.startsWith('All'))?.click());
   await assertText('5020 of 5020');

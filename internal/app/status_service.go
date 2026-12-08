@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/kontsevoye/boxctl/internal/buildinfo"
-	"github.com/kontsevoye/boxctl/internal/engine"
 	"github.com/kontsevoye/boxctl/internal/state"
 	"github.com/kontsevoye/boxctl/internal/web"
 )
@@ -16,7 +15,6 @@ import (
 type StatusService struct {
 	Lifecycle      *Lifecycle
 	Profiles       state.ProfileStore
-	Control        engine.Control
 	Host           *EngineHost
 	Revisions      *ProfileRevisionStore
 	Switcher       *ProfileSwitcher
@@ -123,13 +121,9 @@ func (service *StatusService) Status(ctx context.Context) (web.StatusSnapshot, e
 		result.PendingChanges = append(result.PendingChanges, "engine_selection")
 	}
 	result.RestartRequired = coreState == LifecycleRunning && len(result.PendingChanges) > 0
-	if service.Control != nil && coreState == LifecycleRunning {
-		connections, err := service.Control.Connections(ctx)
-		if err == nil {
-			result.Traffic = &web.TrafficStats{
-				UploadBytes: connections.UploadTotal, DownloadBytes: connections.DownloadTotal,
-				Connections: len(connections.Connections),
-			}
+	if service.Host != nil && coreState == LifecycleRunning {
+		if observer, err := service.Host.connectionObserver(); err == nil {
+			result.Traffic = observer.traffic()
 		}
 	}
 	result.Resources = service.collectResources(snapshot.Health.PID, coreState == LifecycleRunning)

@@ -39,12 +39,17 @@ type CoreBackend interface {
 	Capabilities() engine.Capabilities
 }
 
+// A panel backend exposes the observer belonging to its current runtime generation.
+type panelCoreBackend interface {
+	CoreBackend
+	connectionObserver() (*connectionObserver, error)
+}
+
 // CoreServiceOptions contains only public presentation and bounded-memory
 // settings. CoreName must not contain profile or controller data.
 type CoreServiceOptions struct {
 	CoreName           string
 	SelectedEngine     func() string
-	ConnectionNames    ConnectionNameResolver
 	LogHistory         int
 	MaxLogMessageBytes int
 }
@@ -52,15 +57,14 @@ type CoreServiceOptions struct {
 // CoreService translates engine contracts into web's secret-free DTOs. It
 // never inspects PreparedCore.Controller or reads native configuration.
 type CoreService struct {
-	core            CoreBackend
-	preparer        ActivePreparer
-	lifecycle       *Lifecycle
-	coreName        string
-	selectedEngine  func() string
-	connectionNames ConnectionNameResolver
-	logs            *eventlog.Ring
-	history         int
-	maxMessage      int
+	core           panelCoreBackend
+	preparer       ActivePreparer
+	lifecycle      *Lifecycle
+	coreName       string
+	selectedEngine func() string
+	logs           *eventlog.Ring
+	history        int
+	maxMessage     int
 
 	logContext context.Context
 	cancelLogs context.CancelFunc
@@ -83,8 +87,8 @@ type coreLifecycleView struct {
 }
 
 // NewCoreService starts a bounded log collector. Close should be called during
-// application shutdown so the collector and active SSE subscriptions stop.
-func NewCoreService(lifecycle *Lifecycle, preparer ActivePreparer, core CoreBackend, options CoreServiceOptions) (*CoreService, error) {
+// application shutdown. The engine host owns connection observation and its streams.
+func NewCoreService(lifecycle *Lifecycle, preparer ActivePreparer, core panelCoreBackend, options CoreServiceOptions) (*CoreService, error) {
 	if lifecycle == nil || isNilInterface(preparer) || isNilInterface(core) {
 		return nil, errors.New("core service dependencies are incomplete")
 	}
@@ -112,7 +116,6 @@ func NewCoreService(lifecycle *Lifecycle, preparer ActivePreparer, core CoreBack
 		lifecycle:            lifecycle,
 		coreName:             strings.TrimSpace(options.CoreName),
 		selectedEngine:       options.SelectedEngine,
-		connectionNames:      options.ConnectionNames,
 		logs:                 eventlog.New(history),
 		history:              history,
 		maxMessage:           maxMessage,
@@ -285,6 +288,16 @@ func (service *CoreService) Health(ctx context.Context) (web.CoreHealth, error) 
 	return result, nil
 }
 
+// reloadIfRunning reports whether the saved config became live, including a
+// native reload whose subsequent supervisor-state write failed.
+func (service *CoreService) reloadIfRunning(ctx context.Context) (bool, error) {
+	if service.lifecycle.Snapshot().State != LifecycleRunning {
+		return false, nil
+	}
+	err := service.Reload(ctx)
+	return err == nil || errors.Is(err, engine.ErrReloadStateNotSaved), err
+}
+
 // Reload serializes with lifecycle start/stop, prepares a new immutable runtime
 // copy, rejects platform-plan changes that require a restart, and hot-reloads
 // the running backend.
@@ -326,17 +339,21 @@ func (service *CoreService) Reload(ctx context.Context) error {
 	if !sameCapturePlan(current.capture, prepared.Capture) {
 		return reloadRequiresRestart()
 	}
-	if err := service.core.Reload(operationContext, prepared); err != nil {
+	err = service.core.Reload(operationContext, prepared)
+	if err != nil && !errors.Is(err, engine.ErrReloadStateNotSaved) {
 		return translateCoreError(err)
 	}
 	service.lifecycle.mu.Lock()
 	service.lifecycle.snap.Prepared = prepared
 	service.lifecycle.snap.LastError = ""
+	if err != nil {
+		service.lifecycle.snap.LastError = engine.ErrReloadStateNotSaved.Error()
+	}
 	service.lifecycle.snap.LastChecked = time.Now().UTC()
 	service.lifecycle.mu.Unlock()
 	adopted = true
 	service.invalidateDashboard()
-	return nil
+	return translateCoreError(err)
 }
 
 // removeFailedReloadRuntime removes only the private Mihomo YAML created for
@@ -687,91 +704,23 @@ func (service *CoreService) Connections(ctx context.Context) ([]web.Connection, 
 	if err := service.available(ctx); err != nil {
 		return nil, err
 	}
-	if !service.core.Capabilities().Connections {
-		return nil, unsupportedCore("connections")
-	}
-	snapshot, err := service.core.Connections(ctx)
+	observer, err := service.core.connectionObserver()
 	if err != nil {
 		return nil, translateCoreError(err)
 	}
-	return webConnections(snapshot, nil, 0, service.resolveConnectionNames(ctx, snapshot)), nil
+	snapshot, err := observer.snapshot(ctx)
+	return snapshot.Active, err
 }
 
-// StreamConnections translates consecutive native snapshots into a stable web
-// stream and derives per-connection rates from cumulative Mihomo counters.
 func (service *CoreService) StreamConnections(ctx context.Context) (<-chan web.ConnectionStreamSnapshot, error) {
 	if err := service.available(ctx); err != nil {
 		return nil, err
 	}
-	if !service.core.Capabilities().Connections {
-		return nil, unsupportedCore("connections")
-	}
-	snapshots, err := service.core.StreamConnections(ctx, time.Second)
+	observer, err := service.core.connectionObserver()
 	if err != nil {
 		return nil, translateCoreError(err)
 	}
-	if snapshots == nil {
-		return nil, errors.Join(web.ErrUnavailable, errors.New("connection stream is unavailable"))
-	}
-
-	stream := make(chan web.ConnectionStreamSnapshot, 1)
-	go func() {
-		defer close(stream)
-		var previous map[string]connectionCounters
-		var previousConnections map[string]web.Connection
-		closed := make([]web.Connection, 0)
-		var previousAt time.Time
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case snapshot, ok := <-snapshots:
-				if !ok {
-					return
-				}
-				capturedAt := snapshot.CapturedAt
-				if capturedAt.IsZero() {
-					capturedAt = time.Now()
-				}
-				elapsed := time.Duration(0)
-				if !previousAt.IsZero() {
-					elapsed = capturedAt.Sub(previousAt)
-				}
-				connections := webConnections(snapshot, previous, elapsed, service.resolveConnectionNames(ctx, snapshot))
-				currentConnections := make(map[string]web.Connection, len(connections))
-				for _, connection := range connections {
-					currentConnections[connection.ID] = connection
-				}
-				for id, connection := range previousConnections {
-					if _, stillActive := currentConnections[id]; stillActive {
-						continue
-					}
-					closedAt := capturedAt.UTC()
-					connection.ClosedAt = &closedAt
-					connection.UploadRateBytes = 0
-					connection.DownloadRateBytes = 0
-					closed = append([]web.Connection{connection}, closed...)
-				}
-				if len(closed) > 500 {
-					closed = closed[:500]
-				}
-				webSnapshot := web.ConnectionStreamSnapshot{
-					Active: connections, Closed: append([]web.Connection(nil), closed...),
-					DownloadTotalBytes: snapshot.DownloadTotal, UploadTotalBytes: snapshot.UploadTotal,
-					MemoryBytes: snapshot.Memory, CapturedAt: capturedAt.UTC(),
-				}
-				previous = snapshotCounters(snapshot)
-				previousConnections = currentConnections
-				previousAt = capturedAt
-				select {
-				case stream <- webSnapshot:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-	return stream, nil
+	return observer.subscribe(ctx)
 }
 
 type connectionCounters struct {
@@ -779,8 +728,8 @@ type connectionCounters struct {
 	download int64
 }
 
-func (service *CoreService) resolveConnectionNames(ctx context.Context, snapshot engine.ConnectionsSnapshot) map[string]string {
-	if service.connectionNames == nil || len(snapshot.Connections) == 0 {
+func resolveConnectionNames(ctx context.Context, names ConnectionNameResolver, snapshot engine.ConnectionsSnapshot) map[string]string {
+	if names == nil || len(snapshot.Connections) == 0 {
 		return nil
 	}
 	addresses := make([]string, 0, len(snapshot.Connections))
@@ -789,7 +738,7 @@ func (service *CoreService) resolveConnectionNames(ctx context.Context, snapshot
 			addresses = append(addresses, connection.Metadata.SourceIP)
 		}
 	}
-	return service.connectionNames.Resolve(ctx, addresses)
+	return names.Resolve(ctx, addresses)
 }
 
 func webConnections(snapshot engine.ConnectionsSnapshot, previous map[string]connectionCounters, elapsed time.Duration, sourceNames map[string]string) []web.Connection {
@@ -1161,6 +1110,8 @@ func translateCoreError(err error) error {
 		return nil
 	}
 	switch {
+	case errors.Is(err, engine.ErrReloadStateNotSaved):
+		return errors.Join(err, &web.PublicError{Status: 500, Code: "reload_state_not_saved", Message: "The running core applied the reload, but its process state could not be saved"})
 	case errors.Is(err, engine.ErrProxyNotFound):
 		return errors.Join(err, &web.PublicError{Status: 404, Code: "proxy_not_found", Message: "Proxy was not found; refresh the proxy list"})
 	case errors.Is(err, engine.ErrProxyAmbiguous):
