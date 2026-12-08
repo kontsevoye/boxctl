@@ -782,7 +782,7 @@ func doctorSingBox(ctx context.Context, report *DoctorReport, layout state.Layou
 	if prepareErr == nil {
 		preparer.BinaryOverride = binary
 		preparer.ControllerSecretOverride = "boxctl-read-only-validation-secret-000000000000"
-		prepareErr = preparer.ValidateContent(ctx, content)
+		prepareErr = preparer.validateContent(ctx, content, false)
 	}
 	report.add("config-native", prepareErr == nil, "sing-box rejected the selected native JSON configuration")
 }

@@ -103,13 +103,17 @@ func (preparer *ActiveSingBoxPreparer) prepareProfile(ctx context.Context, profi
 	}
 	for _, entry := range entries {
 		if entry.ActiveProfile == profile {
-			return preparer.prepareSource(ctx, entry.Path, persistEndpoints)
+			return preparer.prepareSource(ctx, entry.Path, persistEndpoints, true)
 		}
 	}
 	return engine.PreparedCore{}, fs.ErrNotExist
 }
 
 func (preparer *ActiveSingBoxPreparer) ValidateContent(ctx context.Context, content []byte) error {
+	return preparer.validateContent(ctx, content, true)
+}
+
+func (preparer *ActiveSingBoxPreparer) validateContent(ctx context.Context, content []byte, resolveEndpoints bool) error {
 	if err := validateRawDocument(string(content)); err != nil {
 		return err
 	}
@@ -134,12 +138,12 @@ func (preparer *ActiveSingBoxPreparer) ValidateContent(ctx context.Context, cont
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	prepared, err := preparer.prepareSource(ctx, path, false)
+	prepared, err := preparer.prepareSource(ctx, path, false, resolveEndpoints)
 	engine.CleanupPreparedRuntime(prepared)
 	return err
 }
 
-func (preparer *ActiveSingBoxPreparer) prepareSource(ctx context.Context, sourcePath string, persistEndpoints bool) (engine.PreparedCore, error) {
+func (preparer *ActiveSingBoxPreparer) prepareSource(ctx context.Context, sourcePath string, persistEndpoints, resolveEndpoints bool) (engine.PreparedCore, error) {
 	source, err := readBoundedRegular(sourcePath, 32<<20)
 	if err != nil {
 		return engine.PreparedCore{}, fmt.Errorf("read sing-box profile: %w", err)
@@ -210,6 +214,9 @@ func (preparer *ActiveSingBoxPreparer) prepareSource(ctx context.Context, source
 			engine.CleanupPreparedRuntime(prepared)
 			return engine.PreparedCore{}, err
 		}
+	}
+	if !resolveEndpoints {
+		return prepared, nil
 	}
 	endpointManager := preparer.Endpoints
 	if endpointManager == nil {

@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/kontsevoye/boxctl/internal/engine"
-	"github.com/kontsevoye/boxctl/internal/state"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/kontsevoye/boxctl/internal/engine"
 	"github.com/kontsevoye/boxctl/internal/platform/openwrt"
+	"github.com/kontsevoye/boxctl/internal/ruleconvert"
+	"github.com/kontsevoye/boxctl/internal/state"
 	"github.com/kontsevoye/boxctl/internal/web"
 )
 
@@ -29,13 +34,26 @@ func TestRemoteDoctorKeepsRawErrorsLocal(t *testing.T) {
 }
 
 func TestRemoteFirewallInspectsActiveGeneration(t *testing.T) {
-	server, prepared := readyController(t)
-	defer server.Close()
 	old := completePrepared(engine.CapturePlan{TCP: engine.ProtocolCapture{Method: engine.CaptureTPROXY, Port: 7894}, UDP: engine.ProtocolCapture{Method: engine.CaptureTPROXY, Port: 7894}, LoopMark: 2})
-	old.Controller = prepared.Controller
 	events := []string{}
 	checked := []openwrt.GatewayPlan{}
 	activation := testActivation(t, fakeGatewayController{events: &events, checkedPlans: &checked}, fakeDNSController{events: &events})
+	// Attempt a writer during the core probe. A generation switch could
+	// succeed here if readiness were checked outside the host transaction.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel()
+		lock, err := activation.Locks.Lock(ctx, "gateway-dns")
+		if err == nil {
+			t.Error("writer acquired generation during readiness probe")
+			_ = lock.Unlock()
+		} else if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("contending writer: %v", err)
+		}
+		_, _ = io.WriteString(w, `{"version":"v1.19.34","meta":true}`)
+	}))
+	defer server.Close()
+	old.Controller.BaseURL = server.URL
 	if err := activation.Activate(t.Context(), old); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +68,15 @@ func TestRemoteFirewallInspectsActiveGeneration(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	_, err = d.Firewall(ctx)
+	activation.mu.Lock()
+	finished := make(chan error, 1)
+	go func() { _, failure := d.Firewall(ctx); finished <- failure }()
+	select {
+	case err = <-finished:
+	case <-time.After(time.Second):
+		t.Error("inspection blocked behind the in-process writer past its deadline")
+	}
+	activation.mu.Unlock()
 	if unlockErr := lock.Unlock(); unlockErr != nil {
 		t.Fatal(unlockErr)
 	}
@@ -76,14 +102,22 @@ func TestDoctorInspectsConvertedSingBoxRulesOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var lookups atomic.Int64
+	previous := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		lookups.Add(1)
+		return nil, errors.New("unexpected lookup")
+	}}
+	t.Cleanup(func() { net.DefaultResolver = previous })
+	data = []byte(strings.Replace(string(data), "1.1.1.1", "resolver.example.invalid", 1))
 	content := strings.Replace(string(data), `"route":{`, `"route":{"rule_set":[{"type":"remote","tag":"sample","format":"binary","url":"convert:https://rules.example.invalid/native"}],`, 1)
 	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
 	d := remoteDiagnostics{root: root, actions: newIsolatedActions(t, io.Discard)}
 	report := d.Doctor(t.Context())
-	if !report.OK {
-		t.Fatalf("valid converted declaration: %+v", report)
+	if !report.OK || lookups.Load() != 0 {
+		t.Fatalf("valid converted declaration: %+v, lookups=%d", report, lookups.Load())
 	}
 	if _, err := os.Stat(filepath.Join(root, ".boxctl", "rule-converter")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected converter state: %v", err)
@@ -93,5 +127,16 @@ func TestDoctorInspectsConvertedSingBoxRulesOffline(t *testing.T) {
 	}
 	if d.Doctor(t.Context()).OK {
 		t.Fatal("accepted invalid converted URL")
+	}
+}
+
+func TestOfflineConvertedRuleRequiresDownloadOutbound(t *testing.T) {
+	doc := map[string]any{
+		"outbounds": []any{map[string]any{"type": "direct"}},
+		"route":     map[string]any{"rule_set": []any{map[string]any{"type": "remote", "tag": "sample", "url": "convert:https://rules.example.invalid/x"}}},
+	}
+	err := ruleconvert.NewSingBoxInspector().Patch(t.Context(), doc, ruleconvert.ProfileOptions{Target: "sing-box"})
+	if err == nil || !strings.Contains(err.Error(), "could not determine") {
+		t.Fatalf("unresolved detour: %v", err)
 	}
 }

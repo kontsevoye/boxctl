@@ -150,6 +150,9 @@ func (s *Service) Patch(ctx context.Context, document map[string]any, options Pr
 				}
 			}
 		}
+		if !directDetour(document, options.Target, detour) && detour == "" {
+			return errors.New("convert: could not determine the source download outbound")
+		}
 		if s.inspectSingBox {
 			if options.Target != "sing-box" {
 				return errors.New("offline rule inspection requires a sing-box profile")
@@ -294,9 +297,6 @@ func ensureDirect(document map[string]any, mark uint32) string {
 	return tag
 }
 func (s *Service) addBridge(document map[string]any, options ProfileOptions, detour string) (string, error) {
-	if detour == "" {
-		return "", errors.New("convert: could not determine the source download outbound")
-	}
 	if err := s.initialize(); err != nil {
 		return "", err
 	}
