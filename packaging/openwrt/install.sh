@@ -268,12 +268,22 @@ cleanup_backup() {
 	esac
 }
 
+previous_gateway_ready() {
+	[ -s "$ROOT/.boxctl/active-gateway.json" ] && cmp -s "$BACKUP_DIR/binary" "$ROOT/bin/boxctl" || return 1
+	# The restored release knows its own renderer digest. Older releases
+	# silently succeed in saved server mode, so require a positive report.
+	report=$(BOXCTL_ROOT="$ROOT" "$ROOT/bin/boxctl" fw diagnose 2>/dev/null) || return 1
+	for field in Exists Owned PlanMatches PolicyMatches FirewallMatches; do
+		printf '%s\n' "$report" | grep -Eq "\"${field}\"[[:space:]]*:[[:space:]]*true" || return 1
+	done
+}
+
 release_candidate_guard() {
 	[ "$RELEASE_CANDIDATE_GUARD" = 1 ] || return 0
 	if [ -e "$GUARD_SNAPSHOT" ] || [ -e "$GUARD_FRAGMENT" ] || nft list table inet boxctl_capture_guard >/dev/null 2>&1 || nft list table inet boxctl_capture_replies >/dev/null 2>&1; then
 		if [ "$LEGACY_GATEWAY_RUNNING" = 1 ]; then
 			attempts=$SERVICE_TRANSITION_TIMEOUT
-			until [ -s "$ROOT/.boxctl/active-gateway.json" ] && BOXCTL_ROOT="$ROOT" "$BACKUP_DIR/candidate" fw diagnose >/dev/null 2>&1; do
+			until previous_gateway_ready; do
 				[ "$attempts" -gt 0 ] || return 1
 				sleep 1
 				attempts=$((attempts - 1))

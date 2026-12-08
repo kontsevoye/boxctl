@@ -847,6 +847,30 @@ if [ -x "$input/legacy-boxctl" ]; then
 	if nft list table inet boxctl_capture_guard >/dev/null 2>&1 || nft list table inet boxctl_capture_replies >/dev/null 2>&1 || grep -q boxctl_guard_ "$output/installer-rollback-fw4.nft"; then die 'unmanaged kernel guard after rollback'; fi
 	mkdir -p "$output/installer-rollback-traffic"
 	"$input/guest/traffic.sh" "$output/installer-rollback-traffic" "$manager_pid" "$core_pid" || die 'failed transfer on restored legacy dataplane'
+	note 'checking guard retention when the restored legacy gateway cannot be verified'
+	cp /etc/init.d/boxctl /tmp/legacy-working-init
+	cp "$root/.boxctl/settings" /tmp/legacy-working-settings
+	cp "$root/.boxctl/active-gateway.json" /tmp/legacy-stale-generation
+	cat >>/etc/init.d/boxctl <<'BROKEN_LEGACY_START'
+
+start_service() {
+	cp /tmp/legacy-stale-generation /opt/boxctl/.boxctl/active-gateway.json
+	sed -i 's/^OPERATING_MODE=.*/OPERATING_MODE=server/' /opt/boxctl/.boxctl/settings
+	return 1
+}
+BROKEN_LEGACY_START
+	if sh /tmp/bundle-rollback/install.sh "$input/boxctl" >"$output/installer-unrecovered.log" 2>&1; then die 'faulted legacy restore unexpectedly succeeded'; fi
+	grep -q 'recovery needs attention' "$output/installer-unrecovered.log" || die 'installer silently released an unverified legacy gateway'
+	# The legacy saved-server diagnose command can return 0 with no report.
+	[ -z "$(BOXCTL_ROOT="$root" "$root/bin/boxctl" fw diagnose)" ] || die 'expected legacy empty diagnosis'
+	[ -s /etc/nftables.d/88-boxctl-capture-guard.nft ] && [ -s "$root/.boxctl/capture-guard.json" ] || die 'persistent protection disappeared on failed legacy recovery'
+	nft list table inet boxctl_capture_guard >"$output/installer-unrecovered-guard.nft" || die 'kernel protection disappeared on failed legacy recovery'
+	cp /tmp/legacy-working-init /etc/init.d/boxctl
+	cp /tmp/legacy-working-settings "$root/.boxctl/settings"
+	/etc/init.d/boxctl start
+	wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'manual old release recovery failed'
+	BOXCTL_ROOT="$root" "$root/bin/boxctl" fw diagnose >"$output/installer-recovered.json" || die 'legacy generation not recovered'
+	BOXCTL_ROOT="$root" "$input/boxctl" fw guard-release
 	/etc/init.d/boxctl stop
 fi
 printf 'service_start=true\npassword_login=true\nstatus_resources=true\nengine_profiles=true\ndns_upstream=true\nmihomo_traffic=true\nsing_box_switch=true\nsing_box_identity=true\nsing_box_traffic=true\nmihomo_return=true\nmanager_crash_recovery=true\ncore_hot_reload=true\nhot_reload_adoption=true\nservice_restart=true\nservice_reload=true\npanel_firewall_recovery=true\nstale_startup_cleanup=true\ncleanup=true\n' >"${output}/result.txt"
