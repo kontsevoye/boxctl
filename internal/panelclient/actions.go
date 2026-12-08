@@ -42,7 +42,7 @@ func action(id, method, path, description, params, example string) Action {
 	if example != "" {
 		a.Example = json.RawMessage(example)
 	}
-	a.Stream = slices.Contains([]string{"dashboard.get", "logs.core", "logs.system", "connections.all", "connections.current", "connections.closed"}, id)
+	a.Stream = slices.Contains([]string{"dashboard.get", "logs.core", "logs.system", "connections.all", "connections.current", "connections.closed", "connections.summary"}, id)
 	return a
 }
 
@@ -62,12 +62,13 @@ var catalog = []Action{
 	action("firewall.cleanup", "POST!", "/firewall/cleanup", "Remove boxctl firewall state", "", ""),
 	action("dashboard.get", "GET", "/core/dashboard", "Inspect live traffic, mode, groups and providers", "", ""),
 	action("dashboard.mode", "PUT", "/core/dashboard/mode", "Select the routing mode", "", "{\"mode\":\"rule\"}"),
+	action("connections.summary", "GET", "/core/connections/stream", "Show connection counts, byte totals, memory and sample time", "samples", ""),
 	action("connections.current", "GET", "/core/connections/stream", "Show active connections with details and filters", connectionParams, ""),
 	action("connections.all", "GET", "/core/connections/stream", "Show active and recently closed connections", connectionParams, ""),
 	action("connections.closed", "GET", "/core/connections/stream", "Show recently observed closed connections", connectionParams, ""),
 	action("connections.close", "DELETE!", "/core/connections/{id}", "Close one core connection", "id!", ""),
 	action("connections.close-all", "DELETE!", "/core/connections", "Close all connections owned by the active core", "", ""),
-	action("connections.reset-router", "POST!", "/router/connections/reset", "Reset core and router-wide conntrack connections", "", ""),
+	action("connections.reset-router", "POST!", "/router/connections/reset", "Close core connections, flush router conntrack and retire offloaded flows", "", ""),
 	action("groups.list", "GET", "/core/proxies", "List groups, selections and options", "group type search", ""),
 	action("groups.get", "GET", "/core/proxies", "Inspect a single named group", "group!", ""),
 	action("groups.select", "PUT", "/core/proxies", "Select a proxy in a group", "", "{\"group\":\"GROUP\",\"proxy\":\"PROXY\"}"),
@@ -144,17 +145,22 @@ var catalog = []Action{
 func Actions() []Action {
 	out := slices.Clone(catalog)
 	for i, a := range out {
-		out[i].Params = slices.Clone(a.Params)
-		out[i].Required = slices.Clone(a.Required)
-		out[i].Example = slices.Clone(a.Example)
+		out[i] = a.clone()
 	}
 	return out
 }
 
+func (a Action) clone() Action {
+	a.Params = slices.Clone(a.Params)
+	a.Required = slices.Clone(a.Required)
+	a.Example = slices.Clone(a.Example)
+	return a
+}
+
 func Lookup(id string) (Action, bool) {
-	for _, a := range Actions() {
+	for _, a := range catalog {
 		if a.ID == id {
-			return a, true
+			return a.clone(), true
 		}
 	}
 	return Action{}, false

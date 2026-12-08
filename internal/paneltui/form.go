@@ -114,7 +114,7 @@ type request struct {
 	source, destination string
 }
 
-func collect(fields []field) (request, error) {
+func collect(a panelclient.Action, fields []field) (request, error) {
 	r := request{in: panelclient.Input{Params: make(map[string]string)}}
 	props := make(map[string]json.RawMessage)
 	var raw string
@@ -153,7 +153,7 @@ func collect(fields []field) (request, error) {
 	}
 	switch {
 	case strings.HasPrefix(raw, "@"):
-		b, err := readRegular(raw[1:], 32<<20)
+		b, err := a.ReadBodyFile(raw[1:], 32<<20)
 		if err != nil {
 			return r, err
 		}

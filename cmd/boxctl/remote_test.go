@@ -86,6 +86,7 @@ func TestPanelProcess(t *testing.T) {
 		}
 		return output.Bytes()
 	}
+	invoke(2, "", "panel", "backups.export", "--output", "")
 	invoke(0, "", "panel", "auth", "session", "--json")
 	raw := invoke(0, `{"name":"office","format":"text","content":"example.org"}`, "remote", "rule-lists", "create", "--body-file", "-")
 	var doc web.RuleListDocument

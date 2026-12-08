@@ -178,6 +178,12 @@ func (*coreFixture) StreamConnections(context.Context) (<-chan web.ConnectionStr
 func TestGroupSelectionAndObservedClosures(t *testing.T) {
 	c := protected(t, web.Services{Core: &coreFixture{selected: "East"}})
 	run(t, c, "groups.select", pc.Input{Body: json.RawMessage(`{"group":"Office","proxy":"West"}`)})
+	summary := run(t, c, "connections.summary", pc.Input{})
+	var counts struct{ Active, Closed int }
+	requireOK(t, json.Unmarshal(summary, &counts))
+	if counts.Active != 2 || counts.Closed != 1 {
+		t.Fatal("incorrect connection summary")
+	}
 	options := run(t, c, "proxies.get", pc.Input{Params: map[string]string{"name": "West"}})
 	if !strings.Contains(string(options), `"selected":true`) {
 		t.Fatal("selected option missing")
@@ -219,7 +225,7 @@ func TestRouterResetRequiresConfirmationAndReturnsPartialData(t *testing.T) {
 		if json.NewDecoder(r.Body).Decode(&input) != nil || !input.Confirm {
 			t.Errorf("missing wire confirmation")
 		}
-		_, _ = w.Write([]byte(`{"data":{"status":"partial","core":{"ok":true},"conntrack":{"ok":false}}}`))
+		_, _ = w.Write([]byte(`{"data":{"status":"partial","core":"closed","conntrack":"flushed","offload":"failed"}}`))
 	}))
 	defer server.Close()
 	c, err := pc.New(server.URL)
@@ -228,7 +234,7 @@ func TestRouterResetRequiresConfirmationAndReturnsPartialData(t *testing.T) {
 		t.Fatal("unguarded reset")
 	}
 	raw, err := c.Run(t.Context(), "connections.reset-router", pc.Input{Confirm: true})
-	if err == nil || !strings.Contains(string(raw), "conntrack") || calls != 1 {
+	if err == nil || !strings.Contains(string(raw), `"offload":"failed"`) || calls != 1 {
 		t.Fatal("lost partial failure")
 	}
 }

@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/kontsevoye/boxctl/internal/cli"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/kontsevoye/boxctl/internal/cli"
 )
 
 func TestManagerExecutablePathRequiresRegularExecutable(t *testing.T) {

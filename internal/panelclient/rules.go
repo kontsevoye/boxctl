@@ -15,7 +15,19 @@ import (
 // Rules are indexed in a specific saved profile revision. Runtime indices can
 // include generated or provider rules and must never address this document.
 func (c *Client) savedRules(ctx context.Context, a Action, path string, in Input) (json.RawMessage, error) {
-	data, err := c.call(ctx, "GET", path, Input{}, nil)
+	var data json.RawMessage
+	var err error
+	if a.ID == "rules.configured" {
+		data, _, err = c.profileDocument(ctx, path, in.Params["id"])
+	} else {
+		data, err = c.call(ctx, "GET", path, Input{}, nil)
+		if unavailable(err, false) {
+			return nil, legacyWriteError()
+		}
+		if unavailable(err, true) {
+			return nil, fmt.Errorf("%w; a rule edit requires a profile-addressed config endpoint", err)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -71,12 +83,9 @@ func (c *Client) savedRules(ctx context.Context, a Action, path string, in Input
 	if err != nil {
 		return nil, err
 	}
-	apply := in.Params["apply"]
-	if apply == "" {
-		apply = "save"
-	}
-	if apply != "save" && apply != "reload" && apply != "restart" {
-		return nil, invalid("apply must be save, reload or restart")
+	apply, err := applyMode(in.Params["apply"])
+	if err != nil {
+		return nil, err
 	}
 	update, _ := json.Marshal(map[string]string{"revision": doc.Revision, "content": content, "apply": apply})
 	return c.call(ctx, "PUT", path, Input{Body: update}, nil)
