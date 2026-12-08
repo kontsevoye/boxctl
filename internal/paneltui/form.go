@@ -132,7 +132,7 @@ func collect(a panelclient.Action, fields []field) (request, error) {
 			return r, fmt.Errorf("%s: %s", f.name, f.pasteError)
 		}
 		v := f.input.Value()
-		if strings.TrimSpace(v) == "" {
+		if v == "" || (f.kind != rawBody && f.name != "password" && strings.TrimSpace(v) == "") {
 			if f.required {
 				return r, fmt.Errorf("%s is required", f.name)
 			}
@@ -184,7 +184,7 @@ func collect(a panelclient.Action, fields []field) (request, error) {
 	case len(props) > 0:
 		r.in.Body, _ = json.Marshal(props)
 	}
-	if len(r.in.Body) > 0 && !json.Valid(r.in.Body) {
+	if (raw != "" || len(props) > 0) && !json.Valid(r.in.Body) {
 		return r, errors.New("invalid JSON body")
 	}
 	return r, nil

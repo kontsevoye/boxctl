@@ -65,6 +65,18 @@ func TestCredentialFileFormsUnderPTY(t *testing.T) {
 	wait("3 of 3")
 	send("/setup.initialize\r\r")
 	wait("Form   setup.initialize")
+	emptyJSON := filepath.Join(t.TempDir(), "empty.json")
+	if err := os.WriteFile(emptyJSON, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	send("\t@" + emptyJSON + "\x13")
+	wait("invalid JSON body")
+	wait("Form   setup.initialize")
+	status, err := creds.AdminSetupStatus(t.Context())
+	if err != nil || !status.Required {
+		t.Fatal("an empty explicit body changed the administrator store")
+	}
+	send("\x15")
 	send("\x13")
 	wait("Password from BOXCTL_PASSWORD_FILE")
 	send("setup.initialize\r")
