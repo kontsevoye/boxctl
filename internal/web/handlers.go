@@ -150,7 +150,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.loginLimiter.success(key)
-	s.setSessionCookie(w, token)
+	s.setSessionCookie(w, r, token)
 	writeData(w, http.StatusOK, sessionResponse(claims))
 }
 
@@ -174,7 +174,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	writeData(w, http.StatusOK, struct {
 		Authenticated bool `json:"authenticated"`
 	}{Authenticated: false})
@@ -951,12 +951,12 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 	revokeErr := s.sessions.revokeAll(revokeContext)
 	cancelRevoke()
 	if revokeErr != nil {
-		s.clearSessionCookie(w)
+		s.clearSessionCookie(w, r)
 		writeAPIError(w, r, http.StatusInternalServerError, "session_revocation_failed", "Backup was restored, but browser sessions could not be revoked safely")
 		return
 	}
 	result.SessionsRevoked = true
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	for i := range result.Warnings {
 		result.Warnings[i] = redactText(result.Warnings[i])
 	}

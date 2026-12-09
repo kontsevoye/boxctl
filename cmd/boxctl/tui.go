@@ -11,7 +11,7 @@ import (
 func init() {
 	registerCommand("tui", func(ctx context.Context, args []string) error {
 		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-			fmt.Fprintln(os.Stdout, "Usage: boxctl tui\nConnect using BOXCTL_URL and BOXCTL_PASSWORD_FILE.")
+			fmt.Fprintln(os.Stdout, "Usage: boxctl tui\nConnect to the local manager, or set BOXCTL_URL for a remote panel.")
 			return nil
 		}
 		if len(args) != 0 {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/kontsevoye/boxctl/internal/app"
+	"github.com/kontsevoye/boxctl/internal/localpanel"
+	"github.com/kontsevoye/boxctl/internal/web"
 
 	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
@@ -257,6 +262,52 @@ func panelTerminalAtWidth(t *testing.T, cols uint16, origin, password string, hi
 		}
 	}
 	return
+}
+
+func TestLocalTUIUnderPTY(t *testing.T) {
+	root, err := os.MkdirTemp("", "boxctl-tui-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Setenv("BOXCTL_ROOT", root)
+	credentials, err := app.NewCredentialStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := credentials.SetPassword("unused router fixture password"); err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://boxctl.lan"
+	handler, err := web.NewHandler(web.Config{PublicOrigin: origin}, web.Services{
+		Credentials: credentials, AdminSetup: credentials, SessionSecrets: credentials, Status: localTUIStatus{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := localpanel.Listen(localpanel.SocketPath(filepath.Join(root, ".boxctl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{
+		Handler: handler,
+		BaseContext: func(net.Listener) context.Context {
+			return web.LocalPanelContext(t.Context(), origin)
+		},
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	wait, send, quit := panelTerminal(t, "", "")
+	wait("router-socket-fixture")
+	send("a")
+	wait("Actions")
+	quit()
+}
+
+type localTUIStatus struct{}
+
+func (localTUIStatus) Status(context.Context) (web.StatusSnapshot, error) {
+	return web.StatusSnapshot{Version: "router-socket-fixture"}, nil
 }
 
 func TestSetupTUIUnderPTY(t *testing.T) {

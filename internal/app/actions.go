@@ -25,6 +25,7 @@ import (
 	configpkg "github.com/kontsevoye/boxctl/internal/config"
 	"github.com/kontsevoye/boxctl/internal/engine"
 	"github.com/kontsevoye/boxctl/internal/eventlog"
+	"github.com/kontsevoye/boxctl/internal/localpanel"
 	"github.com/kontsevoye/boxctl/internal/platform/openwrt"
 	"github.com/kontsevoye/boxctl/internal/ruleconvert"
 	"github.com/kontsevoye/boxctl/internal/rulelist"
@@ -127,6 +128,7 @@ type lifecycleOwner interface {
 
 type serveRuntime struct {
 	Handler              http.Handler
+	LocalPanelSocket     string
 	Lifecycle            lifecycleOwner
 	HandoffMarkerPending bool
 	Close                func() error
@@ -288,6 +290,21 @@ func (actions *Actions) Serve(ctx context.Context, options cli.ServeOptions) (re
 		go runtimeState.Lifecycle.Monitor(monitorContext)
 	}
 
+	var localListener *net.UnixListener
+	browserOrigin := strings.TrimSpace(actions.getenv("BOXCTL_PUBLIC_ORIGIN"))
+	if browserOrigin == "" {
+		scheme := "http://"
+		if tlsSettings.Enabled {
+			scheme = "https://"
+		}
+		browserOrigin = scheme + listener.Addr().String()
+	}
+	if runtimeState.LocalPanelSocket != "" {
+		localListener, err = localpanel.Listen(runtimeState.LocalPanelSocket)
+		if err != nil {
+			logger.Warn("local terminal panel unavailable", "error", err)
+		}
+	}
 	requestContext, cancelRequests := context.WithCancel(runtimeContext)
 	defer cancelRequests()
 	server := &http.Server{
@@ -296,9 +313,19 @@ func (actions *Actions) Serve(ctx context.Context, options cli.ServeOptions) (re
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
-		BaseContext: func(net.Listener) context.Context {
+		BaseContext: func(l net.Listener) context.Context {
+			if localListener != nil && l == localListener {
+				return web.LocalPanelContext(requestContext, browserOrigin)
+			}
 			return requestContext
 		},
+	}
+	if localListener != nil {
+		go func() {
+			if err := server.Serve(localListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Warn("local terminal panel stopped", "error", err)
+			}
+		}()
 	}
 	serveResult := make(chan error, 1)
 	go func() {
@@ -1464,7 +1491,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 	}
 	hostOwned = false
 	converterOwned = false
-	return &serveRuntime{Handler: handler, Lifecycle: lifecycle, HandoffMarkerPending: handoffAdopted, Close: func() error {
+	return &serveRuntime{Handler: handler, LocalPanelSocket: localpanel.SocketPath(layout.StateDir), Lifecycle: lifecycle, HandoffMarkerPending: handoffAdopted, Close: func() error {
 		stopMaintenance()
 		stopAutomaticUpdates()
 		stopProfileScheduler()

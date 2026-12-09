@@ -13,8 +13,9 @@ The resulting APK architecture is `aarch64_cortex-a53`, matching the official
 25.12.5 BPI-R4 image. APK architecture names are enforced by the package
 manager, so this package intentionally is not labelled `aarch64_generic`.
 
-The package installs the manager at `/opt/boxctl/bin/boxctl`, its `procd`
-service, both hotplug handlers, and the APK/sysupgrade persistence lists. Its
+The package installs the manager at `/opt/boxctl/bin/boxctl` and exposes it in
+PATH through `/usr/bin/boxctl`. It also installs the `procd` service, both
+hotplug handlers, and the APK/sysupgrade persistence lists. Its
 runtime dependencies describe the OpenWrt commands and kernel support used by
 the manager. Empty `/opt/boxctl/engines/mihomo` and
 `/opt/boxctl/engines/sing-box` directories are created for separately managed

@@ -298,14 +298,23 @@ func (m *sessionManager) issue(ctx context.Context, user Credential) (string, se
 	m.mu.RLock()
 	secret := m.secrets.Current
 	m.mu.RUnlock()
-	prefix := "v1." + secret.ID + "." + base64.RawURLEncoding.EncodeToString(payload)
+	prefix := sessionTokenVersion(ctx) + "." + secret.ID + "." + base64.RawURLEncoding.EncodeToString(payload)
 	signature := signSession(secret.Key, prefix)
 	return prefix + "." + signature, claims, nil
 }
 
-func (m *sessionManager) verify(token string) (sessionClaims, error) {
+// Separate token formats keep socket sessions local even after a rollback
+// to a manager that only knows browser sessions.
+func sessionTokenVersion(ctx context.Context) string {
+	if localPanelOrigin(ctx) != "" {
+		return "local-v1"
+	}
+	return "v1"
+}
+
+func (m *sessionManager) verify(ctx context.Context, token string) (sessionClaims, error) {
 	parts := strings.Split(token, ".")
-	if len(parts) != 4 || parts[0] != "v1" {
+	if len(parts) != 4 || parts[0] != sessionTokenVersion(ctx) {
 		return sessionClaims{}, errInvalidSession
 	}
 	m.mu.RLock()

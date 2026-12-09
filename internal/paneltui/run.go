@@ -13,9 +13,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/kontsevoye/boxctl/internal/panelclient"
+	"github.com/kontsevoye/boxctl/internal/state"
 )
 
-// Run logs in to the configured remote panel and runs until the operator quits.
+// Run connects to the local manager or an explicitly configured remote panel.
 func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -24,7 +25,13 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	public := os.Getenv("BOXCTL_PASSWORD_FILE") == ""
 	var c *panelclient.Client
 	var err error
-	if public {
+	if origin == "" {
+		layout, layoutErr := state.NewLayout(strings.TrimSpace(os.Getenv("BOXCTL_ROOT")))
+		if layoutErr != nil {
+			return layoutErr
+		}
+		c, public, err = panelclient.OpenLocal(ctx, layout.StateDir)
+	} else if public {
 		c, err = panelclient.New(origin)
 	} else {
 		c, err = panelclient.FromEnv(ctx)
@@ -45,7 +52,8 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		actions = publicActions(actions)
 	}
 	m := newModel(ctx, c, actions)
-	m.origin = strings.TrimRight(origin, "/")
+	m.origin = c.BrowserOrigin()
+	m.local = origin == ""
 	if public {
 		m.status, _ = panelclient.Lookup("setup.status")
 	}

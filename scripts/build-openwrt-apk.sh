@@ -169,6 +169,7 @@ expected_files = {
 }
 for path, mode in expected_files.items():
     assert files.get(path) == mode, (path, files.get(path))
+assert "/usr/bin/boxctl" in files, files
 assert "/opt/boxctl/.install/start-stopped-until-first-success" not in files, files
 for path in ("/opt/boxctl", "/opt/boxctl/.boxctl", "/opt/boxctl/.install"):
     assert directories.get(path) == 0o700, (path, directories.get(path))

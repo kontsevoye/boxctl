@@ -25,10 +25,12 @@ import (
 const MaxBackup = 32 << 20
 
 type Client struct {
-	origin string
-	http   *http.Client
-	mu     sync.RWMutex
-	csrf   string
+	origin        string
+	browserOrigin string
+	local         bool
+	http          *http.Client
+	mu            sync.RWMutex
+	csrf          string
 }
 
 // panelOrigin validates and canonicalizes the authority used for requests,
@@ -66,10 +68,6 @@ func New(origin string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return nil, err
-	}
 	var transport http.RoundTripper
 	if certFile := os.Getenv("BOXCTL_CA_FILE"); certFile != "" {
 		pem, err := os.ReadFile(certFile) // #nosec G304 G703 -- explicitly selected local CA bundle.
@@ -87,7 +85,19 @@ func New(origin string) (*Client, error) {
 		t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 		transport = t
 	}
-	return &Client{origin: origin, http: &http.Client{Transport: transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return newClient(origin, transport), nil
+}
+
+func newClient(origin string, transport http.RoundTripper) *Client {
+	jar, _ := cookiejar.New(nil)
+	return &Client{origin: origin, browserOrigin: origin, http: &http.Client{Transport: transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+func (c *Client) BrowserOrigin() string {
+	if c.browserOrigin != "" {
+		return c.browserOrigin
+	}
+	return c.origin
 }
 
 // FromEnv logs in with an existing administrator password. File contents never
@@ -309,7 +319,7 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if a.Method == "BROWSER" {
-		return json.Marshal(map[string]string{"url": c.origin + path})
+		return json.Marshal(map[string]string{"url": c.BrowserOrigin() + path})
 	}
 	switch id {
 	case "setup.initialize", "passkeys.delete":
@@ -370,7 +380,7 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 		if err := json.Unmarshal(data, &r); err != nil {
 			return nil, err
 		}
-		u, _ := url.Parse(c.origin)
+		u, _ := url.Parse(c.BrowserOrigin())
 		port := u.Port()
 		if port == "" {
 			port = "80"
@@ -384,7 +394,7 @@ func (c *Client) Run(ctx context.Context, id string, in Input) (json.RawMessage,
 			return nil, errors.New("invalid dashboard link")
 		}
 		q := url.Values{"protocol": {u.Scheme}, "hostname": {u.Hostname()}, "port": {port}, "secondaryPath": {controller}, "disableUpgradeCore": {"1"}}
-		r["url"], _ = json.Marshal(c.origin + path + "#/setup?" + q.Encode())
+		r["url"], _ = json.Marshal(c.BrowserOrigin() + path + "#/setup?" + q.Encode())
 		return json.Marshal(r)
 	}
 	return project(a.ID, in.Params, data)

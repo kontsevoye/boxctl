@@ -51,6 +51,9 @@ func credentialError(err error) error {
 
 func (c *Client) credentialAction(ctx context.Context, a Action, in Input) (json.RawMessage, error) {
 	if len(in.Body) == 0 {
+		if c.local {
+			return nil, errors.New("enter the administrator password for this action")
+		}
 		origin, err := panelOrigin(os.Getenv("BOXCTL_URL"))
 		if err != nil || c.origin != origin {
 			return nil, errors.New("credential file belongs to the configured BOXCTL_URL")

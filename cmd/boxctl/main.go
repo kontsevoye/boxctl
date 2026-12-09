@@ -11,6 +11,7 @@ import (
 
 	"github.com/kontsevoye/boxctl/internal/app"
 	"github.com/kontsevoye/boxctl/internal/cli"
+	"github.com/kontsevoye/boxctl/internal/state"
 )
 
 // Optional command entry points register in their own files in this package.
@@ -76,6 +77,13 @@ func managerExecutablePath() (string, error) {
 			return "", err
 		}
 		path = resolved
+	}
+	// The package exposes the canonical binary through this fixed PATH entry.
+	if filepath.Clean(path) == "/usr/bin/boxctl" {
+		target := filepath.Join(state.DefaultRoot, "bin", "boxctl")
+		if link, err := os.Readlink(path); err == nil && link == target {
+			path = target
+		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil {

@@ -49,6 +49,7 @@ type model struct {
 	content            string
 	summary            string
 	origin             string
+	local              bool
 	lines              []string
 	offset             int
 	failed, busy, live bool
@@ -108,7 +109,7 @@ func (m *model) open(a panelclient.Action) tea.Cmd {
 	m.stop()
 	m.action, m.screen = a, form
 	m.sessionEnded = false
-	m.fields, m.focus = fieldsFor(a, m.width), 0
+	m.fields, m.focus = fieldsFor(a, m.width, !m.local), 0
 	m.request, m.message = request{}, ""
 	if len(m.fields) == 0 {
 		return m.submit()
@@ -124,7 +125,7 @@ func (m *model) submit() tea.Cmd {
 	}
 	m.request = r
 	m.message = ""
-	if len(m.action.Example) > 0 && !usesPasswordFile(m.action.ID, r.in) && !strings.HasPrefix(strings.TrimSpace(string(r.in.Body)), "{") {
+	if len(m.action.Example) > 0 && !m.usesPasswordFile(m.action.ID, r.in) && !strings.HasPrefix(strings.TrimSpace(string(r.in.Body)), "{") {
 		m.message = "Enter body fields or a full JSON object."
 		return nil
 	}
@@ -604,7 +605,7 @@ func (m *model) reviewText() string {
 	}
 	if len(m.request.in.Body) > 0 {
 		lines = append(lines, reviewBody(m.request.in.Body))
-	} else if usesPasswordFile(m.action.ID, m.request.in) {
+	} else if m.usesPasswordFile(m.action.ID, m.request.in) {
 		lines = append(lines, "Password from BOXCTL_PASSWORD_FILE")
 	}
 	return plain(strings.Join(lines, "\n"))

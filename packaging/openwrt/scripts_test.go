@@ -118,6 +118,7 @@ func TestNativePackageUsesOpenWrtBuildSystem(t *testing.T) {
 		`$(1)/opt/boxctl/engines/sing-box`,
 		`chmod 0700 $(1)/opt/boxctl $(1)/opt/boxctl/.boxctl $(1)/opt/boxctl/.install`,
 		"$(INSTALL_BIN) $(BOXCTL_BINARY) $(1)/opt/boxctl/bin/boxctl",
+		"ln -s /opt/boxctl/bin/boxctl $(1)/usr/bin/boxctl",
 		"define Package/boxctl/conffiles",
 		"/etc/config/boxctl",
 		"$(INSTALL_CONF) ./files/etc/config/boxctl $(1)/etc/config/boxctl",

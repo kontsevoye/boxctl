@@ -1,6 +1,8 @@
 # Terminal panel
 
-Run `boxctl tui` in a terminal to operate a remote panel. Set `BOXCTL_URL` to the panel origin and `BOXCTL_PASSWORD_FILE` to a regular file containing the administrator password, readable only by its owner. The URL can use HTTPS or a loopback HTTP address for an SSH tunnel. For a private certificate authority, set `BOXCTL_CA_FILE` to its PEM file.
+On OpenWrt, sign in over SSH as root and run `boxctl tui`. The TUI connects to the running manager through its private Unix socket. It uses the router account for access and picks up browser links from the running panel. No environment variables or private CA setup are needed. Reopen the TUI after initializing the panel password on a fresh install.
+
+For remote access, set `BOXCTL_URL` to the panel origin and `BOXCTL_PASSWORD_FILE` to a regular file containing the administrator password, readable only by its owner. The URL can use HTTPS or a loopback HTTP address for an SSH tunnel. For a private certificate authority, set `BOXCTL_CA_FILE` to its PEM file.
 
 ```sh
 export BOXCTL_URL=https://panel.example.org

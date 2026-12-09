@@ -97,10 +97,10 @@ func TestSessionSecretRotationPersistsAndKeepsOldSession(t *testing.T) {
 	if store.set.Current.ID == "initial" || len(store.set.Previous) != 1 || store.set.Previous[0].ID != "initial" {
 		t.Fatalf("unexpected persisted rotation set: %+v", store.set)
 	}
-	if _, err := manager.verify(oldToken); err != nil {
+	if _, err := manager.verify(t.Context(), oldToken); err != nil {
 		t.Fatalf("old unexpired session rejected after rotation: %v", err)
 	}
-	if _, err := manager.verify(newToken); err != nil {
+	if _, err := manager.verify(t.Context(), newToken); err != nil {
 		t.Fatalf("new session rejected: %v", err)
 	}
 }
@@ -122,11 +122,11 @@ func TestSessionRejectsTamperingAndExpiry(t *testing.T) {
 		t.Fatalf("issue: %v", err)
 	}
 	tampered := token[:len(token)-1] + differentLastByte(token[len(token)-1])
-	if _, err := manager.verify(tampered); !errors.Is(err, errInvalidSession) {
+	if _, err := manager.verify(t.Context(), tampered); !errors.Is(err, errInvalidSession) {
 		t.Fatalf("tampered token error = %v", err)
 	}
 	clock = now.Add(time.Hour)
-	if _, err := manager.verify(token); !errors.Is(err, errExpiredSession) {
+	if _, err := manager.verify(t.Context(), token); !errors.Is(err, errExpiredSession) {
 		t.Fatalf("expired token error = %v", err)
 	}
 }
@@ -147,7 +147,7 @@ func TestRevokeAllSessionsDropsEveryPreviousSigningKey(t *testing.T) {
 	if err := manager.revokeAll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.verify(token); !errors.Is(err, errInvalidSession) {
+	if _, err := manager.verify(t.Context(), token); !errors.Is(err, errInvalidSession) {
 		t.Fatalf("revoked token error = %v", err)
 	}
 	if store.set.Current.ID == "initial" || len(store.set.Previous) != 0 {

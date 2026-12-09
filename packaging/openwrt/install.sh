@@ -15,6 +15,7 @@ usage() {
 SOURCE_BINARY=$1
 shift
 ROOT=/opt/boxctl
+LAUNCHER=/usr/bin/boxctl
 SERVICE=/etc/init.d/boxctl
 CONFIG=/etc/config/boxctl
 HOTPLUG_IFACE=/etc/hotplug.d/iface/40-boxctl
@@ -80,6 +81,18 @@ if [ -e "$CONFIG" ] || [ -L "$CONFIG" ]; then
 		exit 1
 	}
 fi
+
+if [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ]; then
+	if [ ! -L "$LAUNCHER" ] || [ "$(readlink "$LAUNCHER")" != "$ROOT/bin/boxctl" ]; then
+		printf 'boxctl command path is already occupied: %s\n' "$LAUNCHER" >&2
+		exit 1
+	fi
+fi
+
+ensure_launcher() {
+	[ -L "$LAUNCHER" ] && [ "$(readlink "$LAUNCHER")" = "$ROOT/bin/boxctl" ] && return 0
+	ln -s "$ROOT/bin/boxctl" "$LAUNCHER"
+}
 
 service_running() {
 	[ -x "$SERVICE" ] && "$SERVICE" running >/dev/null 2>&1
@@ -192,6 +205,10 @@ try_seamless_update() {
 	printf '%s\n' 'existing compatible installation detected; updating only the boxctl manager'
 	if ! "$installed" self-update install --file "$SOURCE_BINARY" --sha256 "$digest"; then
 		printf '%s\n' 'seamless boxctl update failed; refusing to continue with a full reinstall' >&2
+		return 2
+	fi
+	if ! ensure_launcher; then
+		printf 'manager updated, but could not install %s\n' "$LAUNCHER" >&2
 		return 2
 	fi
 	printf 'updated boxctl seamlessly in %s; the active proxy core and dataplane were preserved\n' "$ROOT"
@@ -391,6 +408,7 @@ if [ "$START_AFTER" = "1" ]; then
 	wait_service_running
 fi
 
+ensure_launcher
 trap - EXIT HUP INT TERM
 cleanup_backup
 printf 'installed boxctl in %s\n' "$ROOT"

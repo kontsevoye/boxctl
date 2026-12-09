@@ -90,6 +90,7 @@ const (
 	contextRequestID
 	contextStyleNonce
 	contextLogger
+	contextLocalPanel
 )
 
 // NewHandler initializes signing keys and returns the complete web handler.
@@ -366,6 +367,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Path == "/api/v1/auth/local" && localPanelOrigin(r.Context()) != "" {
+			s.handleLocalLogin(w, r)
+			return
+		}
 		if !isPublicAPIPath(r.URL.Path) {
 			claims, ok := s.authenticate(w, r)
 			if !ok {
@@ -417,7 +422,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/" {
 		if _, ok := s.sessionFromRequest(r); !ok {
 			if _, err := r.Cookie(s.config.CookieName); err == nil {
-				s.clearSessionCookie(w)
+				s.clearSessionCookie(w, r)
 			}
 			location := "/login"
 			if s.services.AdminSetup != nil {
@@ -472,7 +477,7 @@ func (s *Server) trustedDashboardOrigin(r *http.Request) bool {
 }
 
 func (s *Server) expectedRequestOrigin(r *http.Request) (canonicalOrigin, bool) {
-	if s.publicOrigin.scheme != "" {
+	if s.publicOrigin.scheme != "" && localPanelOrigin(r.Context()) == "" {
 		// PublicOrigin is a complete origin, so keep the port in the Host check.
 		// Comparing only hostnames would let a request sent directly to another
 		// port borrow the configured proxy origin for its Origin check.
@@ -543,7 +548,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (sessionCl
 	claims, ok := s.sessionFromRequest(r)
 	if !ok {
 		if _, err := r.Cookie(s.config.CookieName); err == nil {
-			s.clearSessionCookie(w)
+			s.clearSessionCookie(w, r)
 		}
 		writeAPIError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required")
 		return sessionClaims{}, false
@@ -559,7 +564,7 @@ func (s *Server) sessionFromRequest(r *http.Request) (sessionClaims, bool) {
 	if err != nil || cookie.Value == "" {
 		return sessionClaims{}, false
 	}
-	claims, err := s.sessions.verify(cookie.Value)
+	claims, err := s.sessions.verify(r.Context(), cookie.Value)
 	if err != nil {
 		return sessionClaims{}, false
 	}
@@ -579,7 +584,7 @@ func isUnsafeMethod(method string) bool {
 	}
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, value string) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.config.CookieName,
 		Value:    value,
@@ -587,12 +592,12 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, value string) {
 		MaxAge:   int(s.config.SessionTTL.Seconds()),
 		Expires:  s.config.now().Add(s.config.SessionTTL).UTC(),
 		HttpOnly: true,
-		Secure:   s.config.CookieSecure,
+		Secure:   s.config.CookieSecure && localPanelOrigin(r.Context()) == "",
 		SameSite: http.SameSiteStrictMode,
 	})
 }
 
-func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.config.CookieName,
 		Value:    "",
@@ -600,7 +605,7 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0).UTC(),
 		HttpOnly: true,
-		Secure:   s.config.CookieSecure,
+		Secure:   s.config.CookieSecure && localPanelOrigin(r.Context()) == "",
 		SameSite: http.SameSiteStrictMode,
 	})
 }

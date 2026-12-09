@@ -84,6 +84,8 @@ define Package/boxctl/install
 		$(1)/opt/boxctl/.install
 	chmod 0700 $(1)/opt/boxctl $(1)/opt/boxctl/.boxctl $(1)/opt/boxctl/.install
 	$(INSTALL_BIN) $(BOXCTL_BINARY) $(1)/opt/boxctl/bin/boxctl
+	$(INSTALL_DIR) $(1)/usr/bin
+	ln -s /opt/boxctl/bin/boxctl $(1)/usr/bin/boxctl
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/boxctl $(1)/etc/init.d/boxctl

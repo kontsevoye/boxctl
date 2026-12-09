@@ -56,7 +56,7 @@ var paramHints = map[string]string{
 	"search":   "case-insensitive search pattern",
 }
 
-func fieldsFor(a panelclient.Action, width int) []field {
+func fieldsFor(a panelclient.Action, width int, allowPasswordFile bool) []field {
 	var fields []field
 	add := func(kind fieldKind, name, hint string, required bool, example json.RawMessage) {
 		e := editor(width-len(name)-3, hint)
@@ -104,7 +104,7 @@ func fieldsFor(a panelclient.Action, width int) []field {
 				if json.Unmarshal(props[k], &str) == nil && str != "" {
 					hint = str
 				}
-				if k == "password" && os.Getenv("BOXCTL_PASSWORD_FILE") != "" {
+				if k == "password" && allowPasswordFile && os.Getenv("BOXCTL_PASSWORD_FILE") != "" {
 					hint = "leave blank to read BOXCTL_PASSWORD_FILE"
 				}
 				add(property, k, hint, false, props[k])
@@ -190,8 +190,8 @@ func collect(a panelclient.Action, fields []field) (request, error) {
 	return r, nil
 }
 
-func usesPasswordFile(id string, in panelclient.Input) bool {
-	return (id == "passkeys.delete" || id == "setup.initialize") &&
+func (m *model) usesPasswordFile(id string, in panelclient.Input) bool {
+	return !m.local && (id == "passkeys.delete" || id == "setup.initialize") &&
 		len(in.Body) == 0 && os.Getenv("BOXCTL_PASSWORD_FILE") != ""
 }
 

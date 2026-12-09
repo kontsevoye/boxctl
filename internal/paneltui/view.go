@@ -148,7 +148,11 @@ func (m *model) View() tea.View {
 		case "auth.session", "auth.logout":
 			extra = "Passkey sign-in: " + m.origin + "/login"
 		case "setup.status", "setup.initialize":
-			extra = "For an existing administrator, set BOXCTL_PASSWORD_FILE and reopen boxctl tui."
+			if m.local {
+				extra = "After setting the administrator password, reopen boxctl tui."
+			} else {
+				extra = "For an existing administrator, set BOXCTL_PASSWORD_FILE and reopen boxctl tui."
+			}
 		}
 		help = "↑↓/PgDn scroll   a actions   q quit"
 		if !m.failed {

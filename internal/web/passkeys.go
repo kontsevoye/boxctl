@@ -480,6 +480,6 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.loginLimiter.success("passkey-login:" + loginKey(r))
-	s.setSessionCookie(w, token)
+	s.setSessionCookie(w, r, token)
 	writeData(w, http.StatusOK, sessionResponse(claims))
 }
