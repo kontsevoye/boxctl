@@ -1,5 +1,4 @@
 /opt/boxctl/
-/usr/bin/boxctl
 /etc/config/boxctl
 /etc/init.d/boxctl
 /etc/hotplug.d/iface/40-boxctl

@@ -303,6 +303,15 @@ func (actions *Actions) Serve(ctx context.Context, options cli.ServeOptions) (re
 		localListener, err = localpanel.Listen(runtimeState.LocalPanelSocket)
 		if err != nil {
 			logger.Warn("local terminal panel unavailable", "error", err)
+		} else if root == state.DefaultRoot {
+			// A bare executable update does not run either package installer.
+			// The new manager restores the command when it becomes available.
+			target := filepath.Join(root, "bin", "boxctl")
+			if executable, err := os.Executable(); err == nil && executable == target {
+				if err := openwrt.EnsureManagerCommand(openwrt.ManagerCommandPath, target); err != nil {
+					logger.Warn("could not expose boxctl in PATH", "error", err)
+				}
+			}
 		}
 	}
 	requestContext, cancelRequests := context.WithCancel(runtimeContext)

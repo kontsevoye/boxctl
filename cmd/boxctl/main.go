@@ -11,6 +11,7 @@ import (
 
 	"github.com/kontsevoye/boxctl/internal/app"
 	"github.com/kontsevoye/boxctl/internal/cli"
+	"github.com/kontsevoye/boxctl/internal/platform/openwrt"
 	"github.com/kontsevoye/boxctl/internal/state"
 )
 
@@ -79,7 +80,7 @@ func managerExecutablePath() (string, error) {
 		path = resolved
 	}
 	// The package exposes the canonical binary through this fixed PATH entry.
-	if filepath.Clean(path) == "/usr/bin/boxctl" {
+	if filepath.Clean(path) == openwrt.ManagerCommandPath {
 		target := filepath.Join(state.DefaultRoot, "bin", "boxctl")
 		if link, err := os.Readlink(path); err == nil && link == target {
 			path = target

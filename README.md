@@ -31,7 +31,7 @@ Actual boxctl interface with demo data. English · 30 seconds.
 
 ## Remote management
 
-Use `boxctl panel` for unattended JSON commands, `boxctl tui` for the interactive terminal panel and `boxctl mcp stdio` for an MCP client. Each client uses the panel account and its existing permissions. On a Mac, use a native build over HTTPS or run the installed OpenWrt binary over a host-key-verified SSH connection.
+Use `boxctl panel` for unattended JSON commands, `boxctl tui` for the interactive terminal panel and `boxctl mcp stdio` for an MCP client. On OpenWrt, run `boxctl tui` from your root SSH session to connect to the running manager through its private Unix socket. For remote clients, use the panel account over HTTPS. On a Mac, you can also run the installed OpenWrt binary over a host-key-verified SSH connection.
 
 Provision the panel administrator password once in an owner-only file and configure the panel origin. The clients can then authenticate unattended. A fresh installation can claim its first administrator through the CLI or the explicit MCP setup mode. Registering a WebAuthn passkey requires the authenticator ceremony.
 
