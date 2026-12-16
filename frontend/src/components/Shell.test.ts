@@ -38,11 +38,12 @@ describe('navigationItems', () => {
 
 describe('coreControlAvailability', () => {
   it('allows Start only for stopped or failed cores', () => {
-    expect(coreControlAvailability('stopped')).toEqual({ running: false, start: true })
-    expect(coreControlAvailability('failed')).toEqual({ running: false, start: true })
-    expect(coreControlAvailability('running')).toEqual({ running: true, start: false })
-    expect(coreControlAvailability('running-guarded')).toEqual({ running: true, start: false })
-    expect(coreControlAvailability('starting')).toEqual({ running: false, start: false })
+    expect(coreControlAvailability('stopped')).toEqual({ running: false, stop: false, start: true })
+    expect(coreControlAvailability('failed')).toEqual({ running: false, stop: false, start: true })
+    expect(coreControlAvailability('running')).toEqual({ running: true, stop: true, start: false })
+    expect(coreControlAvailability('running-guarded')).toEqual({ running: true, stop: true, start: false })
+    expect(coreControlAvailability('recovering')).toEqual({ running: false, stop: true, start: false })
+    expect(coreControlAvailability('starting')).toEqual({ running: false, stop: false, start: false })
   })
 })
 

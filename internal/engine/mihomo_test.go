@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -341,7 +342,11 @@ func TestMihomoLifecycleReloadHealthLogsAndProcessGroup(t *testing.T) {
 	defer server.Close()
 
 	driver := NewMihomoDriver(MihomoOptions{HTTPClient: server.Client(), StopTimeout: 2 * time.Second, LogBuffer: 64})
+	var dropDNS atomic.Bool
 	dnsEndpoint := startFakeDNSResponder(t, func(query []byte) []byte {
+		if dropDNS.Load() {
+			return nil
+		}
 		response := append([]byte(nil), query...)
 		encodingbinary.BigEndian.PutUint16(response[2:4], 0x8180)
 		return response
@@ -373,6 +378,15 @@ func TestMihomoLifecycleReloadHealthLogsAndProcessGroup(t *testing.T) {
 	status, err := driver.Health(context.Background())
 	if err != nil || !status.Running || !status.ControllerReady || !status.DNSReady || status.Version != "controller-test" || status.PID <= 1 {
 		t.Fatalf("Health() = %#v, %v", status, err)
+	}
+	// A healthy controller and a silent UDP endpoint must remain distinguishable.
+	dropDNS.Store(true)
+	probe, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	silent, probeErr := driver.Health(probe)
+	cancel()
+	dropDNS.Store(false)
+	if probeErr == nil || !strings.Contains(probeErr.Error(), "read DNS probe response") || !silent.Running || !silent.ControllerReady || silent.DNSReady || silent.DNSProbeDuration <= 0 {
+		t.Fatalf("silent resolver: %+v, %v", silent, probeErr)
 	}
 	wantLogs := map[string]bool{"fake stdout ready": false, "fake stderr ready": false}
 	deadline := time.NewTimer(5 * time.Second)

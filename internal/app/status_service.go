@@ -93,7 +93,9 @@ func (service *StatusService) Status(ctx context.Context) (web.StatusSnapshot, e
 	if coreState == LifecycleRunning && !snapshot.StartedAt.IsZero() {
 		result.CoreUptimeSeconds = elapsedSeconds(now, snapshot.StartedAt)
 	}
-	if snapshot.LastError != "" {
+	if snapshot.recoveryMessage != "" {
+		result.Core.LastError = snapshot.recoveryMessage
+	} else if snapshot.LastError != "" {
 		result.Core.LastError = "A lifecycle operation failed; see the authenticated system log"
 	}
 	if activeProfile != nil {

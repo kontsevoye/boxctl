@@ -35,10 +35,11 @@ type Activation interface {
 type LifecycleState string
 
 const (
-	LifecycleStopped  LifecycleState = "stopped"
-	LifecycleStarting LifecycleState = "starting"
-	LifecycleRunning  LifecycleState = "running"
-	LifecycleStopping LifecycleState = "stopping"
+	LifecycleRecovering LifecycleState = "recovering"
+	LifecycleStopped    LifecycleState = "stopped"
+	LifecycleStarting   LifecycleState = "starting"
+	LifecycleRunning    LifecycleState = "running"
+	LifecycleStopping   LifecycleState = "stopping"
 	// LifecycleCleanupFailed keeps the core alive because owned capture or DNS
 	// could not be fully removed. Stopping the core in this state could turn a
 	// partial cleanup into a persistent traffic blackhole.
@@ -47,12 +48,13 @@ const (
 )
 
 type LifecycleSnapshot struct {
-	State       LifecycleState
-	Prepared    engine.PreparedCore
-	Health      engine.HealthStatus
-	StartedAt   time.Time
-	LastError   string
-	LastChecked time.Time
+	State           LifecycleState
+	Prepared        engine.PreparedCore
+	Health          engine.HealthStatus
+	StartedAt       time.Time
+	LastError       string
+	LastChecked     time.Time
+	recoveryMessage string // Safe for status. Never populated from raw errors.
 }
 
 // Lifecycle provides the core -> gateway -> DNS transaction and owned-state
@@ -78,9 +80,10 @@ type Lifecycle struct {
 	ControllerFailures int
 	CleanupTimeout     time.Duration
 
-	opMu sync.Mutex
-	mu   sync.RWMutex
-	snap LifecycleSnapshot
+	opMu           sync.Mutex
+	mu             sync.RWMutex
+	snap           LifecycleSnapshot
+	cancelRecovery context.CancelFunc // protected by mu
 }
 
 const (
@@ -191,8 +194,15 @@ func (lifecycle *Lifecycle) startPreparedLockedWithAcceptance(
 	prepared engine.PreparedCore,
 	onAccepted func(),
 ) error {
-	lifecycle.setState(LifecycleStarting, "")
 	lifecycle.mu.Lock()
+	if lifecycle.cancelRecovery == nil {
+		lifecycle.snap.State = LifecycleStarting
+		lifecycle.snap.LastError = ""
+		lifecycle.snap.recoveryMessage = ""
+	} else {
+		lifecycle.snap.recoveryMessage = "Mihomo DNS readiness failed; recovery in progress"
+	}
+	lifecycle.snap.LastChecked = time.Now().UTC()
 	lifecycle.snap.Prepared = prepared
 	lifecycle.mu.Unlock()
 	startContext, cancelStart := context.WithTimeout(ctx, lifecycle.StartTimeout)
@@ -219,6 +229,9 @@ func (lifecycle *Lifecycle) startPreparedLockedWithAcceptance(
 		rollbackErr := lifecycle.rollback(ctx, prepared)
 		return lifecycle.failAfterRollback(errors.Join(fmt.Errorf("wait for core readiness: %w", err), rollbackErr))
 	}
+	if err := ctx.Err(); err != nil {
+		return lifecycle.failAfterRollback(errors.Join(err, lifecycle.rollback(ctx, prepared)))
+	}
 	if err := lifecycle.Activation.Activate(ctx, prepared); err != nil {
 		rollbackErr := lifecycle.rollback(ctx, prepared)
 		return lifecycle.failAfterRollback(errors.Join(fmt.Errorf("activate gateway: %w", err), rollbackErr))
@@ -234,6 +247,9 @@ func (lifecycle *Lifecycle) startPreparedLockedWithAcceptance(
 	if postActivateErr != nil {
 		rollbackErr := lifecycle.rollback(ctx, prepared)
 		return lifecycle.failAfterRollback(errors.Join(fmt.Errorf("core readiness failed after gateway activation: %w", postActivateErr), rollbackErr))
+	}
+	if err := ctx.Err(); err != nil {
+		return lifecycle.failAfterRollback(errors.Join(err, lifecycle.rollback(ctx, prepared)))
 	}
 	if lifecycle.guardInProgress {
 		if err := lifecycle.RestartGuard.Verify(ctx, prepared); err != nil {
@@ -273,6 +289,9 @@ func (lifecycle *Lifecycle) SwitchPrepared(ctx context.Context, target engine.Pr
 	}
 	current := lifecycle.Snapshot()
 	if current.State != LifecycleRunning {
+		if current.State == LifecycleRecovering {
+			lifecycle.setState(LifecycleStopped, "")
+		}
 		defer engine.CleanupPreparedRuntime(target)
 		if current.State == LifecycleCleanupFailed || current.State == LifecycleStarting || current.State == LifecycleStopping {
 			return false, errors.New("cannot change the selected profile during an incomplete lifecycle operation")
@@ -361,6 +380,9 @@ func (lifecycle *Lifecycle) reconfigurePreparedLocked(ctx context.Context, targe
 	}
 	current := lifecycle.Snapshot()
 	if current.State != LifecycleRunning {
+		if current.State == LifecycleRecovering {
+			lifecycle.setState(LifecycleStopped, "")
+		}
 		defer engine.CleanupPreparedRuntime(target)
 		if current.State == LifecycleCleanupFailed || current.State == LifecycleStarting || current.State == LifecycleStopping {
 			return false, errors.New("cannot reconfigure during an incomplete lifecycle operation")
@@ -585,6 +607,15 @@ func cloneLifecyclePrepared(prepared engine.PreparedCore) engine.PreparedCore {
 
 // Stop removes capture and restores DNS before stopping the core.
 func (lifecycle *Lifecycle) Stop(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	lifecycle.mu.RLock()
+	cancel := lifecycle.cancelRecovery
+	lifecycle.mu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
 	if err := lifecycle.lockOperation(ctx); err != nil {
 		return err
 	}
@@ -611,7 +642,8 @@ func (lifecycle *Lifecycle) stopWithCleanupLocked(ctx context.Context, forceClea
 		return err
 	}
 	current := lifecycle.Snapshot()
-	if !forceCleanup && current.State == LifecycleStopped && current.Prepared.BinaryPath == "" {
+	if !forceCleanup && (current.State == LifecycleStopped || current.State == LifecycleRecovering) && current.Prepared.BinaryPath == "" {
+		lifecycle.setState(LifecycleStopped, "")
 		return nil
 	}
 	lifecycle.setState(LifecycleStopping, "")
@@ -634,6 +666,7 @@ func (lifecycle *Lifecycle) stopWithCleanupLocked(ctx context.Context, forceClea
 		lifecycle.snap.LastError = stopErr.Error()
 	} else {
 		lifecycle.snap.State = LifecycleStopped
+		lifecycle.snap.StartedAt = time.Time{}
 		lifecycle.snap.Health = engine.HealthStatus{}
 		lifecycle.snap.LastError = ""
 		lifecycle.snap.Prepared = engine.PreparedCore{}
@@ -754,76 +787,6 @@ func (lifecycle *Lifecycle) Snapshot() LifecycleSnapshot {
 	return result
 }
 
-// Monitor fails open when a running core exits or its controller stays
-// unavailable. It does not silently re-enable capture; recovery is explicit or
-// handled by the service controller after diagnostics.
-func (lifecycle *Lifecycle) Monitor(ctx context.Context) {
-	lifecycle.defaults()
-	ticker := time.NewTicker(lifecycle.MonitorInterval)
-	defer ticker.Stop()
-	controllerFailures := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		lifecycle.retryRestartGuardCleanup()
-		current := lifecycle.Snapshot()
-		if current.State == LifecycleCleanupFailed {
-			lifecycle.Logger.Warn("retrying unresolved owned activation cleanup")
-			if err := lifecycle.Stop(context.Background()); err != nil {
-				lifecycle.Logger.Error("owned activation cleanup retry failed; keeping core alive", "error", err)
-			}
-			controllerFailures = 0
-			continue
-		}
-		if current.State != LifecycleRunning {
-			controllerFailures = 0
-			continue
-		}
-		healthContext, cancel := context.WithTimeout(ctx, lifecycle.MonitorInterval)
-		if err := lifecycle.lockOperation(healthContext); err != nil {
-			cancel()
-			continue
-		}
-		current = lifecycle.Snapshot()
-		if current.State != LifecycleRunning {
-			lifecycle.opMu.Unlock()
-			cancel()
-			controllerFailures = 0
-			continue
-		}
-		health, err := lifecycle.Core.Health(healthContext)
-		cancel()
-		lifecycle.recordHealth(health, err)
-		if !health.Running {
-			lifecycle.Logger.Error("core exited; restoring DNS and removing capture", "error", err)
-			recoveryContext, cancelRecovery := lifecycle.recoveryContext()
-			_ = lifecycle.stopLocked(recoveryContext)
-			cancelRecovery()
-			lifecycle.opMu.Unlock()
-			controllerFailures = 0
-			continue
-		}
-		prepared := lifecycle.Snapshot().Prepared
-		if err != nil || !health.ControllerReady || (prepared.Capture.DNS.Enabled && !health.DNSReady) {
-			controllerFailures++
-			if controllerFailures >= lifecycle.ControllerFailures {
-				lifecycle.Logger.Error("core readiness remained unavailable; removing capture", "failures", controllerFailures, "error", err)
-				recoveryContext, cancelRecovery := lifecycle.recoveryContext()
-				_ = lifecycle.stopLocked(recoveryContext)
-				cancelRecovery()
-				controllerFailures = 0
-			}
-			lifecycle.opMu.Unlock()
-			continue
-		}
-		controllerFailures = 0
-		lifecycle.opMu.Unlock()
-	}
-}
-
 func (lifecycle *Lifecycle) waitReady(ctx context.Context, prepared engine.PreparedCore) (engine.HealthStatus, error) {
 	ticker := time.NewTicker(lifecycle.ReadyPollInterval)
 	defer ticker.Stop()
@@ -888,7 +851,9 @@ func (lifecycle *Lifecycle) recoveryContext() (context.Context, context.CancelFu
 
 func (lifecycle *Lifecycle) fail(err error) error {
 	lifecycle.setState(LifecycleFailed, err.Error())
-	lifecycle.Logger.Error("lifecycle transaction failed", "error", err)
+	if lifecycle.cancelRecovery == nil {
+		lifecycle.Logger.Error("lifecycle transaction failed", "error", err)
+	}
 	return err
 }
 
@@ -900,13 +865,16 @@ func (lifecycle *Lifecycle) failAfterRollback(err error) error {
 	lifecycle.snap.LastError = err.Error()
 	lifecycle.snap.LastChecked = time.Now().UTC()
 	lifecycle.mu.Unlock()
-	lifecycle.Logger.Error("lifecycle transaction failed; keeping core alive until owned activation cleanup succeeds", "error", err)
+	if lifecycle.cancelRecovery == nil {
+		lifecycle.Logger.Error("lifecycle transaction failed; keeping core alive until owned activation cleanup succeeds", "error", err)
+	}
 	return err
 }
 
 func (lifecycle *Lifecycle) markCleanupFailed(prepared engine.PreparedCore, err error) {
 	lifecycle.mu.Lock()
 	lifecycle.snap.State = LifecycleCleanupFailed
+	lifecycle.snap.recoveryMessage = ""
 	lifecycle.snap.Prepared = prepared
 	lifecycle.snap.LastError = err.Error()
 	lifecycle.snap.LastChecked = time.Now().UTC()
@@ -916,6 +884,7 @@ func (lifecycle *Lifecycle) markCleanupFailed(prepared engine.PreparedCore, err 
 func (lifecycle *Lifecycle) setState(state LifecycleState, lastError string) {
 	lifecycle.mu.Lock()
 	lifecycle.snap.State = state
+	lifecycle.snap.recoveryMessage = ""
 	lifecycle.snap.LastError = lastError
 	lifecycle.snap.LastChecked = time.Now().UTC()
 	lifecycle.mu.Unlock()

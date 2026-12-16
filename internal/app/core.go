@@ -84,6 +84,7 @@ type coreLifecycleView struct {
 	health            engine.HealthStatus
 	startedAt         time.Time
 	hasLastError      bool
+	recoveryMessage   string
 }
 
 // NewCoreService starts a bounded log collector. Close should be called during
@@ -274,6 +275,8 @@ func (service *CoreService) Health(ctx context.Context) (web.CoreHealth, error) 
 	switch {
 	case err != nil:
 		result.LastError = "core health check failed"
+	case snapshot.recoveryMessage != "":
+		result.LastError = snapshot.recoveryMessage
 	case status.LastExitError != "":
 		result.LastError = "core process exited unexpectedly"
 	case snapshot.hasLastError:
@@ -947,6 +950,7 @@ func (service *CoreService) lifecycleView() coreLifecycleView {
 		health:            service.lifecycle.snap.Health,
 		startedAt:         service.lifecycle.snap.StartedAt,
 		hasLastError:      service.lifecycle.snap.LastError != "",
+		recoveryMessage:   service.lifecycle.snap.recoveryMessage,
 	}
 }
 

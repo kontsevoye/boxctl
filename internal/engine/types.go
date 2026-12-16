@@ -336,14 +336,15 @@ type ReleaseSource interface {
 // HealthStatus distinguishes process liveness, controller readiness and the
 // optional local DNS listener readiness.
 type HealthStatus struct {
-	Running         bool
-	ControllerReady bool
-	DNSReady        bool
-	PID             int
-	Version         string
-	StartedAt       time.Time
-	CheckedAt       time.Time
-	LastExitError   string
+	Running          bool
+	ControllerReady  bool
+	DNSReady         bool
+	DNSProbeDuration time.Duration
+	PID              int
+	Version          string
+	StartedAt        time.Time
+	CheckedAt        time.Time
+	LastExitError    string
 }
 
 // LogEntry is a bounded, non-blocking process log event.

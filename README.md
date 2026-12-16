@@ -157,6 +157,22 @@ core returns `REFUSED` or `SERVFAIL`, readiness fails and activation rolls
 back. A resolver that serves `.invalid` locally can return `NXDOMAIN`
 without forwarding the probe.
 
+### Mihomo DNS recovery
+
+The monitor checks readiness every two seconds. The controller and DNS
+share a two-second deadline, with at most one second for the UDP TXT probe.
+After three consecutive readiness failures, if the last check found Mihomo
+running with a responsive controller and failed DNS, boxctl restores DNS,
+removes capture and stops the core. Existing capture protection still applies.
+
+During `recovering`, boxctl retries the last applied runtime and gateway plan
+after delays of 5, 30 and 120 seconds, on the next available monitor tick.
+Stop cancels recovery. Each attempt must pass readiness before and after
+activation. Five minutes of healthy checks reset the retry budget.
+If retries run out, status shows `failed` and a reason. Check the resolver
+and use Start to retry manually. An uncertain cleanup or unresolved restart
+guard blocks automatic startup.
+
 ### Remote rule-set conversion
 
 Prefix a remote rule-set's native `url` with `convert:` in the panel's profile

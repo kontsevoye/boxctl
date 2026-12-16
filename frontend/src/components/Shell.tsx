@@ -41,8 +41,10 @@ export function canShowNavigationItem(capabilities: Capabilities, item: NavItem)
 }
 
 export function coreControlAvailability(state: string) {
+  const running = state === 'running' || state === 'running-guarded'
   return {
-    running: state === 'running' || state === 'running-guarded',
+    running,
+    stop: running || state === 'recovering',
     start: state === 'stopped' || state === 'failed',
   }
 }
@@ -179,7 +181,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
           </div>
           <div className="core-controls-actions" role="group" aria-label={t('coreControls')}>
             {canPerform(capabilities, 'startService') && <button className="core-control-button icon-only start" type="button" title={t('startService')} aria-label={t('startService')} disabled={controlBusy !== '' || !controls.start} onClick={() => void runControl('/service/start', 'start')}><Play size={17} aria-hidden="true" /></button>}
-            {canPerform(capabilities, 'stopService') && <button className="core-control-button icon-only stop" type="button" title={t('stopService')} aria-label={t('stopService')} disabled={controlBusy !== '' || !controls.running} onClick={() => void runControl('/service/stop', 'stop')}><Square size={15} aria-hidden="true" /></button>}
+            {canPerform(capabilities, 'stopService') && <button className="core-control-button icon-only stop" type="button" title={t('stopService')} aria-label={t('stopService')} disabled={controlBusy !== '' || !controls.stop} onClick={() => void runControl('/service/stop', 'stop')}><Square size={15} aria-hidden="true" /></button>}
             {canPerform(capabilities, 'restartService') && <button className="core-control-button" type="button" title={t('restartService')} disabled={controlBusy !== '' || !controls.running} onClick={() => void runControl('/service/restart', 'restart')}><RefreshCw size={16} aria-hidden="true" className={controlBusy === 'restart' ? 'spin-icon' : ''} /><span>{t('restartService')}</span></button>}
             {canPerform(capabilities, 'reloadCore') && <button className="core-control-button" type="button" title={t('reloadCore')} disabled={controlBusy !== '' || !controls.running} onClick={() => void runControl('/core/reload', 'reload')}><RotateCcw size={16} aria-hidden="true" className={controlBusy === 'reload' ? 'spin-icon' : ''} /><span>{t('reloadCore')}</span></button>}
           </div>

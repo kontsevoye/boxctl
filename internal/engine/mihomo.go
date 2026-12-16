@@ -471,7 +471,10 @@ func (d *MihomoDriver) Health(ctx context.Context) (HealthStatus, error) {
 	status.ControllerReady = true
 	status.Version = version
 	if prepared.Capture.DNS.Enabled {
-		if err := ProbeDNS(ctx, prepared.Capture.DNS); err != nil {
+		started := time.Now()
+		err := ProbeDNS(ctx, prepared.Capture.DNS)
+		status.DNSProbeDuration = time.Since(started)
+		if err != nil {
 			return status, fmt.Errorf("probe Mihomo DNS listener: %w", err)
 		}
 		status.DNSReady = true
