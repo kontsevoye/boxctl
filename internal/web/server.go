@@ -318,6 +318,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("/api/v1/engines", s.handleEngines)
 	s.mux.HandleFunc("/api/v1/engines/", s.handleEngineRoute)
+	s.mux.HandleFunc("/api/v1/settings/metrics", s.handleMetricsSettings)
 	s.mux.HandleFunc("/api/v1/settings", s.handleSettings)
 	s.mux.HandleFunc("/api/v1/settings/management", s.handleManagementSettings)
 	s.mux.HandleFunc("/api/v1/settings/management/apply", s.handleApplyManagementSettings)
@@ -365,6 +366,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(context.WithValue(r.Context(), contextStyleNonce, styleNonce))
 	r = r.WithContext(context.WithValue(r.Context(), contextLogger, s.config.Logger))
 
+	if r.URL.Path == "/metrics" {
+		w.Header().Set("Cache-Control", "no-store")
+		if s.services.Metrics == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.services.Metrics.ServeHTTP(w, r)
+		return
+	}
 	if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/api/v1/auth/local" && localPanelOrigin(r.Context()) != "" {

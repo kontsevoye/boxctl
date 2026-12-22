@@ -876,6 +876,7 @@ type RouterResetResult struct {
 }
 
 type Services struct {
+	Metrics                MetricsService
 	Diagnostics            DiagnosticService
 	ResetRouterConnections func(context.Context) RouterResetResult
 	ConvertedRules         ConvertedRuleService

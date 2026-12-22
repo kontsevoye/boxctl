@@ -9,6 +9,7 @@ import { BoxctlVersion } from '../components/BoxctlVersion'
 import { Toast } from '../components/Toast'
 import { ManagerUpdatePanel } from '../components/ManagerUpdatePanel'
 import { ExternalDashboardPanel } from '../components/ExternalDashboardPanel'
+import { MetricsPanel } from '../components/MetricsPanel'
 import { ManagementSettingsPanel } from '../components/ManagementSettingsPanel'
 import { PasskeysPanel } from '../components/PasskeysPanel'
 import { useFallbackQuery, useQuery } from '../hooks'
@@ -328,7 +329,7 @@ export function SettingsPage() {
           </div>
         </div>
       </form>}
-      <div id="settings-panel-panel" className="settings-tab-panel" role="tabpanel" aria-labelledby="settings-panel-tab" hidden={section !== 'panel'}><ManagementSettingsPanel active={section === 'panel'} /></div>
+      <div id="settings-panel-panel" className="settings-tab-panel" role="tabpanel" aria-labelledby="settings-panel-tab" hidden={section !== 'panel'}><ManagementSettingsPanel active={section === 'panel'} />{section === 'panel' && <MetricsPanel />}</div>
       {section === 'passkeys' && <div id="settings-passkeys-panel" className="settings-tab-panel" role="tabpanel" aria-labelledby="settings-passkeys-tab"><PasskeysPanel /></div>}
       <div id="settings-updates-panel" className="settings-tab-panel" role="tabpanel" aria-labelledby="settings-updates-tab" hidden={section !== 'updates'}>
       <ManagerUpdatePanel visible={section === 'updates'} />

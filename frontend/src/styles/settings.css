@@ -95,3 +95,11 @@
 @media (prefers-reduced-motion: reduce) {
   .settings-section-tabs > button, .settings-accordion-marker { transition: none; }
 }
+
+.metrics-form { margin-top: 1.25rem; }
+.metrics-form .settings-fields { display: grid; gap: 1rem; min-width: 0; }
+.metrics-form .du-input, .metrics-form .du-select { width: 100%; min-width: 0; }
+.metrics-toggles { display: flex; flex-wrap: wrap; gap: 1rem; }
+.metrics-form label.metrics-toggle { display: flex; flex-direction: row; align-items: center; gap: .55rem; }
+.metrics-form .metrics-toggle input { width: 1rem; height: 1rem; }
+.metrics-form button { justify-self: start; }

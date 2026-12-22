@@ -54,6 +54,7 @@ Provision the panel administrator password once in an owner-only file and config
   with an atomic swap, procd restart check, and automatic rollback;
 - export and restore of portable boxctl state;
 - persistent gateway protection for classified TCP/UDP through core downtime, with independent core-only close and confirmed router-wide connection reset actions;
+- optional [Prometheus exporter](docs/metrics.md) with background proxy checks and per-client traffic breakdowns
 - separate traffic, connection, CPU, and memory metrics for boxctl and the
   active proxy core.
 

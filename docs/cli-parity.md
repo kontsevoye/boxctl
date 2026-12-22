@@ -311,6 +311,8 @@ the connected manager. See [TUI controls](tui.md).
 | Delete one subscription | `subscriptions.delete` | `DELETE /proxy-subscriptions/{id}` | **id**, **confirm** | null |
 | Read settings and rescan available interfaces | `settings.get` | `GET /settings` | — | Settings with available modes and interfaces |
 | Patch routing, DNS, UI, update or maintenance settings | `settings.update` | `PUT /settings` | **body** | Settings with available modes and interfaces |
+| Read exporter settings | `metrics.get` | `GET /settings/metrics` | — | [Metrics configuration](metrics.md) and revision |
+| Save exporter settings | `metrics.update` | `PUT /settings/metrics` | **body**, **confirm** | Saved settings and one-time token on enable or rotation |
 | Inspect saved UCI options and pending restart | `management.get` | `GET /settings/management` | — | Saved UCI values, revision and restart requirement |
 | Save the full management settings document and revision | `management.update` | `PUT /settings/management` | **body** | Saved UCI values, revision and restart requirement |
 | Apply the saved management revision and restart | `management.apply` | `POST /settings/management/apply` | **body**, **confirm** | Restart acceptance |

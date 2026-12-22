@@ -26,6 +26,7 @@ import (
 	"github.com/kontsevoye/boxctl/internal/engine"
 	"github.com/kontsevoye/boxctl/internal/eventlog"
 	"github.com/kontsevoye/boxctl/internal/localpanel"
+	"github.com/kontsevoye/boxctl/internal/metrics"
 	"github.com/kontsevoye/boxctl/internal/platform/openwrt"
 	"github.com/kontsevoye/boxctl/internal/ruleconvert"
 	"github.com/kontsevoye/boxctl/internal/rulelist"
@@ -1419,6 +1420,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 			return lifecycleAllowsBackupImport(lifecycle.Snapshot())
 		},
 	}
+	var telemetry *metrics.Service
 	var coreService *CoreService
 	if !options.NoCore {
 		coreService, err = NewCoreService(lifecycle, enginePreparer, host, CoreServiceOptions{
@@ -1466,6 +1468,12 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		settingsService.ExternalDashboardChanged = dashboard.cancelRequests
 		automaticUpdates = NewAutomaticCoreUpdates(mihomoPreparer.State, updates, logger)
 		configService.OnReload = coreService.reloadIfRunning
+		telemetry, err = metrics.New(ctx, filepath.Join(layout.StateDir, "metrics.json"), coreService, services.Status, coreService.logs, host.RuntimeEpoch)
+		if err != nil {
+			_ = coreService.Close()
+			return nil, err
+		}
+		services.Metrics = telemetry
 	}
 	services.SystemLogs = SystemLogs{Ring: ring}
 	services.ConvertedRules = ConvertedRulesService{Converter: converter, Lifecycle: lifecycle}
@@ -1478,6 +1486,9 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 	if err != nil {
 		stopMaintenance()
 		stopAutomaticUpdates()
+		if telemetry != nil {
+			telemetry.Close()
+		}
 		if coreService != nil {
 			_ = coreService.Close()
 		}
@@ -1505,6 +1516,9 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		stopAutomaticUpdates()
 		stopProfileScheduler()
 		stopProxySubscriptionScheduler()
+		if telemetry != nil {
+			telemetry.Close()
+		}
 		var coreErr error
 		if coreService != nil {
 			coreErr = coreService.Close()
