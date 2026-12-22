@@ -27,6 +27,7 @@ import (
 	"github.com/kontsevoye/boxctl/internal/eventlog"
 	"github.com/kontsevoye/boxctl/internal/localpanel"
 	"github.com/kontsevoye/boxctl/internal/metrics"
+	"github.com/kontsevoye/boxctl/internal/otellogs"
 	"github.com/kontsevoye/boxctl/internal/platform/openwrt"
 	"github.com/kontsevoye/boxctl/internal/ruleconvert"
 	"github.com/kontsevoye/boxctl/internal/rulelist"
@@ -216,7 +217,7 @@ func (actions *Actions) Serve(ctx context.Context, options cli.ServeOptions) (re
 	defer cancelRuntime()
 
 	ring := eventlog.New(1_000)
-	logger := slog.New(ring.Handler(slog.LevelInfo))
+	logger := slog.New(ring.JSONHandler(slog.LevelInfo, actions.out))
 	runtimeState, err := actions.buildServe(runtimeContext, root, serveBuildOptions{
 		NoCore: options.NoCore, NoGateway: options.NoGateway, StartStopped: options.StartStopped,
 		CookieSecure: tlsSettings.Enabled, AllowedHosts: allowedHosts,
@@ -1475,6 +1476,12 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		}
 		services.Metrics = telemetry
 	}
+	var coreLogs *eventlog.Ring
+	if coreService != nil {
+		coreLogs = coreService.logs
+	}
+	export := otellogs.New(ctx, filepath.Join(layout.StateDir, "otel.json"), ring, coreLogs)
+	services.LogExport = export
 	services.SystemLogs = SystemLogs{Ring: ring}
 	services.ConvertedRules = ConvertedRulesService{Converter: converter, Lifecycle: lifecycle}
 	handler, err := web.NewHandlerContext(ctx, web.Config{
@@ -1484,6 +1491,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		Logger:       logger.WithGroup("http"),
 	}, services)
 	if err != nil {
+		export.Close()
 		stopMaintenance()
 		stopAutomaticUpdates()
 		if telemetry != nil {
@@ -1516,6 +1524,7 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 		stopAutomaticUpdates()
 		stopProfileScheduler()
 		stopProxySubscriptionScheduler()
+		export.Close()
 		if telemetry != nil {
 			telemetry.Close()
 		}

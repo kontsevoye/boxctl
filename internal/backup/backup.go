@@ -591,6 +591,10 @@ func (m Manager) BeginRestore(ctx context.Context, archivePath string) (*Restore
 	if err := preserveLocalCredentialFile(root, payload, "passkeys.v1.json", 4<<20); err != nil {
 		return nil, err
 	}
+	// Import must neither change the log destination nor export its credential.
+	if err := preserveLocalCredentialFile(root, payload, "otel.json", 64<<10); err != nil {
+		return nil, err
+	}
 	transaction, err := beginSwapPayload(root, payload, staging)
 	if err != nil {
 		if transaction != nil && transaction.retainStaging {
@@ -1052,6 +1056,8 @@ func shouldExcludeStatePath(relative, stateDir string) bool {
 		withinArchivePath(relative, stateDir+"/locks") ||
 		withinArchivePath(relative, stateDir+"/secrets") ||
 		withinArchivePath(relative, stateDir+"/transition") ||
+		relative == stateDir+"/otel.json" ||
+		(withinArchivePath(relative, stateDir) && strings.HasPrefix(base, ".boxctl-state-")) ||
 		relative == stateDir+"/active-gateway.json" ||
 		relative == stateDir+"/dns-backup.json" ||
 		relative == stateDir+"/dns_backup" ||

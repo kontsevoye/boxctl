@@ -4,6 +4,7 @@ package eventlog
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/url"
 	"regexp"
@@ -79,6 +80,27 @@ func (r *Ring) Append(entry Entry) Entry {
 	return entry
 }
 
+// Cursor marks the current tail without copying old records.
+func (r *Ring) Cursor() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.next
+}
+
+// ReadAfter returns up to limit oldest unread records and the number
+// overwritten since the previous read. Stored records are immutable.
+func (r *Ring) ReadAfter(after uint64, limit int) ([]Entry, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if after >= r.next || limit <= 0 {
+		return nil, 0
+	}
+	oldest := r.next - uint64(len(r.entries))
+	lost := max(after, oldest) - after
+	start := max(after, oldest) - oldest
+	return append([]Entry(nil), r.entries[start:][:min(limit, len(r.entries[start:]))]...), lost
+}
+
 // Snapshot returns entries after sequence, up to limit. A non-positive limit
 // returns all retained entries.
 func (r *Ring) Snapshot(after uint64, limit int) []Entry {
@@ -138,7 +160,17 @@ func (r *Ring) Handler(level slog.Leveler) slog.Handler {
 	return &handler{ring: r, level: level}
 }
 
+// JSONHandler mirrors the same redacted records to the service output.
+func (r *Ring) JSONHandler(level slog.Leveler, out io.Writer) slog.Handler {
+	if level == nil {
+		level = slog.LevelInfo
+	}
+	return &handler{ring: r, level: level, output: json.NewEncoder(out), writeMu: new(sync.Mutex)}
+}
+
 type handler struct {
+	output    *json.Encoder
+	writeMu   *sync.Mutex
 	ring      *Ring
 	level     slog.Leveler
 	attrs     []slog.Attr
@@ -158,13 +190,18 @@ func (h *handler) Handle(_ context.Context, record slog.Record) error {
 		appendAttr(fields, attribute)
 		return true
 	})
-	h.ring.Append(Entry{
+	entry := h.ring.Append(Entry{
 		Timestamp: record.Time,
 		Level:     record.Level.String(),
 		Component: h.component,
 		Message:   record.Message,
 		Fields:    fields,
 	})
+	if h.output != nil {
+		h.writeMu.Lock()
+		defer h.writeMu.Unlock()
+		return h.output.Encode(entry)
+	}
 	return nil
 }
 

@@ -103,6 +103,13 @@ func inventory() []toolSpec {
 		{"profiles.save", "", []field{id, revision, content, apply}},
 		{"settings.get", "", nil},
 		{"settings.update", "", documentFields[web.SettingsPatch]()},
+		{"otel.get", "", nil},
+		{"otel.update", "Send new redacted logs to a trusted OTLP endpoint. A stored token cannot move to another endpoint.", []field{
+			integerField("revision", "Revision from otel.get.", 0, 2147483647),
+			boolField("enabled", "Enable log delivery."), textField("endpoint", "Full OTLP/HTTP logs URL."),
+			enumField("minLevel", "Minimum severity.", "debug", "info", "warn", "error"), boolField("includeCore", "Include core logs, which may contain domains and IPs."),
+			optional(stringField("token", "Write-only bearer token.")), optional(boolField("clearToken", "Remove the stored token.")),
+		}},
 		{"metrics.get", "", nil},
 		{"metrics.update", "Save the full exporter document. Enabling or rotating returns a sensitive one-time bearer token.", []field{
 			integerField("revision", "Revision from metrics.get.", 0, 2147483647),

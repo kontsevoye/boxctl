@@ -318,6 +318,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("/api/v1/engines", s.handleEngines)
 	s.mux.HandleFunc("/api/v1/engines/", s.handleEngineRoute)
+	s.mux.HandleFunc("/api/v1/settings/otel", s.handleLogExport)
 	s.mux.HandleFunc("/api/v1/settings/metrics", s.handleMetricsSettings)
 	s.mux.HandleFunc("/api/v1/settings", s.handleSettings)
 	s.mux.HandleFunc("/api/v1/settings/management", s.handleManagementSettings)

@@ -592,7 +592,8 @@ func TestBackupsExcludePasskeysAndPreserveLocalRegistrations(t *testing.T) {
 	writeFixture(t, filepath.Join(root, portableStateDir, "password"), "current-password", 0o600)
 	writeFixture(t, filepath.Join(root, portableStateDir, "passkeys.v1.json"), "current-passkeys", 0o600)
 	writeFixture(t, filepath.Join(root, portableStateDir, ".passkeys.v1.json-123"), "interrupted-write", 0o600)
-	for _, name := range []string{"passkeys.v1.json", ".passkeys.v1.json-123"} {
+	writeFixture(t, filepath.Join(root, portableStateDir, "otel.json"), "local-token", 0o600)
+	for _, name := range []string{"passkeys.v1.json", ".passkeys.v1.json-123", "otel.json", ".boxctl-state-42"} {
 		if !shouldExcludeExport(portableStateDir+"/"+name, ExportOptions{IncludeAdminPassword: true}) {
 			t.Fatalf("exported %s", name)
 		}
@@ -601,11 +602,16 @@ func TestBackupsExcludePasskeysAndPreserveLocalRegistrations(t *testing.T) {
 	if err := (Manager{Root: root}).Restore(context.Background(), archive); err == nil {
 		t.Fatal("accepted foreign passkey from archive")
 	}
+	archive = writeArchiveFixture(t, map[string]string{portableStateDir + "/otel.json": "foreign-collector"})
+	if err := (Manager{Root: root}).Restore(context.Background(), archive); err == nil {
+		t.Fatal("accepted foreign collector from archive")
+	}
 	archive = writeArchiveFixture(t, map[string]string{portableStateDir + "/settings.json": "restored-settings", portableStateDir + "/password": "restored-password"})
 	if err := (Manager{Root: root}).Restore(context.Background(), archive); err != nil {
 		t.Fatal(err)
 	}
 	assertFixtureContent(t, filepath.Join(root, portableStateDir, "passkeys.v1.json"), "current-passkeys")
+	assertFixtureContent(t, filepath.Join(root, portableStateDir, "otel.json"), "local-token")
 	assertFixtureContent(t, filepath.Join(root, portableStateDir, "password"), "restored-password")
 	assertFixtureContent(t, filepath.Join(root, portableStateDir, "settings.json"), "restored-settings")
 }

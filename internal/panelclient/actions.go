@@ -116,6 +116,8 @@ var catalog = []Action{
 	action("subscriptions.delete", "DELETE!", "/proxy-subscriptions/{id}", "Delete one subscription", "id!", ""),
 	action("settings.get", "GET", "/settings", "Read settings and rescan available interfaces", "", ""),
 	action("settings.update", "PUT", "/settings", "Patch routing, DNS, UI, update or maintenance settings", "", "{\"language\":\"en\"}"),
+	action("otel.get", "GET", "/settings/otel", "Read log export settings and delivery counters", "", ""),
+	action("otel.update", "PUT!", "/settings/otel", "Save OTLP log settings. Token is write-only.", "", `{"revision":0,"enabled":false,"endpoint":"","minLevel":"info","includeCore":false}`),
 	action("metrics.get", "GET", "/settings/metrics", "Read Prometheus exporter settings", "", ""),
 	action("metrics.update", "PUT!", "/settings/metrics", "Save exporter settings. Enabling or rotating returns a one-time bearer token.", "", `{"revision":0,"enabled":false,"mode":"native","allowedCIDRs":"","url":"https://www.gstatic.com/generate_204","intervalSeconds":600,"timeoutSeconds":5,"proxyDetails":true,"clients":true,"domains":"off","clientDomains":false,"labelLimit":512,"rotateToken":false}`),
 	action("management.get", "GET", "/settings/management", "Inspect saved UCI options and pending restart", "", ""),
