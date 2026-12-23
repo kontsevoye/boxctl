@@ -303,7 +303,7 @@ func (d *MihomoDriver) Validate(ctx context.Context, prepared PreparedCore) erro
 			return ctx.Err()
 		}
 		if probeErr == nil || !strings.Contains(output, "empty fallback proxy 'boxctl-missing' not found") {
-			return errors.New("Mihomo must support empty-fallback to prevent direct traffic from empty groups")
+			return errors.New("the Mihomo core must support empty-fallback to prevent direct traffic from empty groups")
 		}
 	}
 	args := []string{"-t", "-d", prepared.HomeDir, "-f", prepared.RuntimeConfigPath}

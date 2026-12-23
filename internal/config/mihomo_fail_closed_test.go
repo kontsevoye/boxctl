@@ -67,7 +67,13 @@ func TestMihomoFailClosedEgress(t *testing.T) {
 				return
 			}
 			direct.Add(1)
-			go func() { defer c.Close(); c.SetDeadline(time.Now().Add(15 * time.Second)); io.Copy(c, c) }()
+			go func() {
+				defer c.Close()
+				if err := c.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+					return
+				}
+				_, _ = io.Copy(c, c)
+			}()
 		}
 	}()
 	proxy := func(id string) (*httptest.Server, string) {
@@ -81,14 +87,18 @@ func TestMihomoFailClosedEgress(t *testing.T) {
 				return
 			}
 			defer c.Close()
-			c.SetDeadline(time.Now().Add(5 * time.Second))
+			if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return
+			}
 			fmt.Fprintf(c, "HTTP/1.1 200 OK\r\n\r\n")
 			var b [1]byte
 			for {
 				if _, e := c.Read(b[:]); e != nil {
 					return
 				}
-				io.WriteString(c, id)
+				if _, err := io.WriteString(c, id); err != nil {
+					return
+				}
 			}
 		}))
 		t.Cleanup(h.Close)
@@ -147,8 +157,8 @@ rules:
 		t.Fatal(e)
 	}
 	defer func() {
-		cmd.Process.Kill()
-		cmd.Wait()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		if t.Failed() {
 			t.Log(logs.String())
 		}
@@ -179,8 +189,12 @@ rules:
 		return c
 	}
 	read := func(c net.Conn) string {
-		c.SetDeadline(time.Now().Add(time.Second))
-		io.WriteString(c, "X")
+		if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			return ""
+		}
+		if _, err := io.WriteString(c, "X"); err != nil {
+			return ""
+		}
 		b, e := bufio.NewReader(c).ReadByte()
 		if e != nil {
 			return ""
@@ -234,8 +248,12 @@ rules:
 			t.Fatal(e)
 		}
 		defer c.Close()
-		c.Write([]byte("test"))
-		udp.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+		if _, err := c.Write([]byte("test")); err != nil {
+			t.Fatal(err)
+		}
+		if err := udp.SetReadDeadline(time.Now().Add(400 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
 		var buf [8]byte
 		n, _, _ := udp.ReadFrom(buf[:])
 		if (n > 0) != want {
@@ -263,10 +281,13 @@ rules:
 			}
 			c, err := net.DialTimeout("tcp", in, 100*time.Millisecond)
 			if err == nil {
-				c.SetDeadline(time.Now().Add(100 * time.Millisecond))
-				io.WriteString(c, "X")
+				if err := c.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+					c.Close()
+					continue
+				}
+				_, _ = io.WriteString(c, "X")
 				var b [1]byte
-				c.Read(b[:])
+				_, _ = c.Read(b[:])
 				c.Close()
 				attempts++
 			}
