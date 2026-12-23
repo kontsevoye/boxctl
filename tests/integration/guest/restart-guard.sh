@@ -60,6 +60,10 @@ wait_origin() {
     done
 }
 
+client_dns() {
+	ip netns exec bgr-client nslookup -type=a "$1.boxctl.integration" 192.168.111.1
+}
+
 blocked_origin() {
 	! ip netns exec bgr-client ping -c 1 -W 1 192.0.2.2 >/dev/null 2>&1 &&
 		! ip netns exec bgr-client ping -6 -c 1 -W 1 fd41:2::2 >/dev/null 2>&1
@@ -100,6 +104,7 @@ ip -6 address show dev br-lan
 ip -6 address show dev bgr-wan
 wait_origin
 
+client_dns before-guard >"$output/dns-before-guard.txt" 2>&1
 put_setting '{"coreRestartGuard":true}' >"$output/restart-guard-settings.json"
 jq -e '.data.coreRestartGuard == true' "$output/restart-guard-settings.json" >/dev/null
 if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
@@ -118,6 +123,13 @@ done
 curl --fail --silent --max-time 3 --cookie "$cookie_jar" "$api/status" >"$output/restart-guard-active.json"
 jq -e '.data.restartGuard.active == true' "$output/restart-guard-active.json" >/dev/null
 kill -STOP "$manager_pid"
+# A stalled core could also time out. Require an actual pre-capture DNS drop.
+if client_dns during-guard >"$output/dns-during-guard.txt" 2>&1; then
+	echo 'LAN DNS answered while restarting' >&2
+	exit 1
+fi
+nft list chain inet boxctl_guard restarting >"$output/restart-guard-dns.nft"
+grep -Eq 'dport (53|domain) counter packets [1-9]' "$output/restart-guard-dns.nft"
 blocked_origin
 ip netns exec bgr-client ping -c 1 -W 1 192.168.111.1 >/dev/null
 ip netns exec bgr-client ping -6 -c 1 -W 1 fd41:1::1 >/dev/null
@@ -136,6 +148,7 @@ wait "$restart_pid"
 restart_pid=
 if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
 wait_origin
+client_dns after-guard >"$output/dns-after-guard.txt" 2>&1
 
 # Replay the exact rendered rule with a short lease while no lifecycle owns
 # it. Expiry must restore IPv4/IPv6 forwarding without manager cleanup.

@@ -32,6 +32,14 @@ func TestRestartGuardBoundaryAndLease(t *testing.T) {
 			t.Errorf("missing %q in %s", want, body)
 		}
 	}
+	// DNS to the router must be blocked before the local management exception.
+	rest := body
+	for _, rule := range []string{"hook prerouting priority -310", "iifname @protected_lan jump restarting", "meta l4proto { tcp, udp } th dport 53 counter drop", "fib daddr type { local, broadcast, multicast } return", "fib daddr oifname @trusted_local return", "meta l4proto { tcp, udp } counter drop", "hook forward"} {
+		var ok bool
+		if _, rest, ok = strings.Cut(rest, rule); !ok {
+			t.Fatalf("missing or misplaced %q in %s", rule, body)
+		}
+	}
 	for _, forbidden := range []string{"hook input", "hook output", "ip saddr", "ip6 saddr", "ct state established accept", "wan"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("unexpected %q in %s", forbidden, body)

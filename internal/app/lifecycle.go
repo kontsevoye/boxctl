@@ -171,10 +171,22 @@ func (lifecycle *Lifecycle) startLocked(ctx context.Context) error {
 	if err != nil {
 		return lifecycle.fail(fmt.Errorf("prepare active core: %w", err))
 	}
+	// An explicit retry after a failed guarded rollback inherits the remaining
+	// lease. Verify the replacement gateway before lifting the existing guard.
+	retained := lifecycle.RestartGuard != nil && !lifecycle.guardInProgress && lifecycle.RestartGuard.Status().Active
+	if retained {
+		lifecycle.guardInProgress = true
+		defer func() { lifecycle.guardInProgress = false }()
+	}
 	if err := lifecycle.startAndCommitCapture(ctx, prepared, nil); err != nil {
 		return err
 	}
 	lifecycle.recordSuccessfulStart(prepared)
+	if retained {
+		cleanup, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
+		defer cancel()
+		return lifecycle.RestartGuard.Remove(cleanup)
+	}
 	return nil
 }
 

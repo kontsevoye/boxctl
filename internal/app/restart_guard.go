@@ -203,6 +203,11 @@ func (lifecycle *Lifecycle) beginRestartGuard(ctx context.Context, current engin
 	return operation, func() error {
 		defer cancel()
 		defer func() { lifecycle.guardInProgress = false }()
+		// A failed replacement AND rollback must not reopen forwarding.
+		// Leave the original bounded lease in place for a subsequent Start.
+		if lifecycle.Snapshot().State != LifecycleRunning {
+			return errors.New("restart guard retained until recovery or kernel lease expiry")
+		}
 		cleanup, cancelCleanup := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 		defer cancelCleanup()
 		if err := lifecycle.RestartGuard.Remove(cleanup); err != nil {
@@ -219,7 +224,7 @@ func (lifecycle *Lifecycle) retryRestartGuardCleanup() {
 		return
 	}
 	defer lifecycle.opMu.Unlock()
-	if lifecycle.RestartGuard.Status().LastError == "" {
+	if lifecycle.Snapshot().State != LifecycleRunning || lifecycle.RestartGuard.Status().LastError == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)

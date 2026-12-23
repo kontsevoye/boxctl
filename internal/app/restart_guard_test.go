@@ -95,8 +95,25 @@ func TestPanelRestartGuardOrderingAndRollback(t *testing.T) {
 				return
 			}
 			wantPrefix := []string{"prepare", "guard-install", "gateway-deactivate", "core-stop", "core-start", "gateway-activate", "guard-verify"}
-			if len(core.events) < len(wantPrefix) || !slices.Equal(core.events[:len(wantPrefix)], wantPrefix) || core.events[len(core.events)-1] != "guard-remove" {
+			if len(core.events) < len(wantPrefix) || !slices.Equal(core.events[:len(wantPrefix)], wantPrefix) {
 				t.Fatalf("ordering = %v", core.events)
+			}
+			if failure == "double" {
+				lifecycle.retryRestartGuardCleanup()
+				if lifecycle.Snapshot().State != LifecycleFailed || !guard.status.Active || slices.Contains(core.events, "guard-remove") {
+					t.Fatalf("failed rollback exposed clients: %v", core.events)
+				}
+				core.prepared = prepareLifecycleOwnedRuntime(t, t.TempDir())
+				if err := lifecycle.Start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(core.events[len(core.events)-2:], []string{"guard-verify", "guard-remove"}) || guard.status.Active {
+					t.Fatalf("retry: %v", core.events)
+				}
+				return
+			}
+			if core.events[len(core.events)-1] != "guard-remove" {
+				t.Fatal(core.events)
 			}
 			if failure == "remove" {
 				if lifecycle.Snapshot().State != LifecycleRunning || !guard.status.Active {
@@ -108,10 +125,7 @@ func TestPanelRestartGuardOrderingAndRollback(t *testing.T) {
 			if guard.status.Active {
 				t.Fatal("guard survived completed transaction")
 			}
-			if failure == "double" && lifecycle.Snapshot().State != LifecycleFailed {
-				t.Fatalf("double failure state=%s", lifecycle.Snapshot().State)
-			}
-			if failure != "double" && lifecycle.Snapshot().State != LifecycleRunning {
+			if lifecycle.Snapshot().State != LifecycleRunning {
 				t.Fatalf("recovery state=%s", lifecycle.Snapshot().State)
 			}
 		})

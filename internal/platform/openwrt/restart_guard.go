@@ -15,7 +15,7 @@ const RestartGuardTable = "boxctl_guard"
 const RestartGuardMaxLease = 5 * time.Minute
 const restartGuardOwner = "boxctl:restart-guard:v1:"
 
-// RestartGuardPlan protects LAN forwarding only. Timed ingress elements make
+// RestartGuardPlan protects LAN clients during a core restart. Timed ingress elements make
 // the drop rule inert even if the manager is killed without cleanup/restart.
 type RestartGuardPlan struct {
 	Protected []string `json:"protected"`
@@ -49,7 +49,10 @@ func (plan RestartGuardPlan) comment() string {
 }
 
 // RenderRestartGuard does not install input/output hooks or rely on a list of
-// current WAN devices. A new egress is denied by default during the lease.
+// current WAN devices. Stop client DNS before dnsmasq can answer with a
+// fallback address, and stop routed TCP/UDP before conntrack, REDIRECT or
+// TPROXY can hand traffic to a partially initialized core. Keep forward as
+// a backstop for other protocols and changes in the actual outgoing route.
 func RenderRestartGuard(plan RestartGuardPlan, lease time.Duration) (string, error) {
 	plan = plan.normalized()
 	if err := plan.validate(); err != nil {
@@ -77,6 +80,16 @@ func RenderRestartGuard(plan RestartGuardPlan, lease time.Duration) (string, err
   set trusted_local {
     type ifname
     elements = { %s }
+  }
+  chain prerouting {
+    type filter hook prerouting priority -310; policy accept;
+    iifname @protected_lan jump restarting
+  }
+  chain restarting {
+    meta l4proto { tcp, udp } th dport 53 counter drop
+    fib daddr type { local, broadcast, multicast } return
+    fib daddr oifname @trusted_local return
+    meta l4proto { tcp, udp } counter drop
   }
   chain forward {
     type filter hook forward priority -10; policy accept;
