@@ -11,9 +11,11 @@ api=http://192.168.111.1:9091/api/v1
 cookie_jar=/tmp/boxctl-integration-cookies
 root=/opt/boxctl
 restart_pid=
+probe_pids=
 
 cleanup() {
 	set +e
+	for pid in $probe_pids; do kill "$pid" 2>/dev/null; done
 	kill -CONT "$manager_pid" "$core_pid" 2>/dev/null
 	[ -z "$restart_pid" ] || wait "$restart_pid"
 	BOXCTL_ROOT="$root" "$root/bin/boxctl" fw guard-off >/dev/null 2>&1
@@ -64,6 +66,54 @@ client_dns() {
 	ip netns exec bgr-client nslookup -type=a "$1.boxctl.integration" 192.168.111.1
 }
 
+dns6() {
+	printf '\022\064\001\000\000\001\000\000\000\000\000\000\011localhost\000\000\001\000\001' |
+		ip netns exec bgr-client socat -T2 - 'UDP6:[fd41:1::1]:53,bind=[fd41:1::2]' >"$output/dns6-$1.reply"
+}
+
+# Measure delivered bytes independently of client timeouts and ICMP.
+origin_probes() {
+	stage=$1
+	marker_pids=
+	for family in 4 6; do
+		case "$family" in 4) host=192.0.2.2 ;; 6) host='[fd41:2::2]' ;; esac
+		for proto in TCP UDP; do
+			key=$proto$family
+			rx="$output/restart-$key.rx"
+			if [ "$stage" = before ]; then
+				: >"$rx"
+				case "$proto" in TCP) listener=LISTEN ;; UDP) listener=RECVFROM ;; esac
+				ip netns exec bgr-origin socat "$key-$listener:18540,bind=$host,reuseaddr,fork" "SYSTEM:tee -a $rx" &
+				probe_pids="$probe_pids $!"
+				sleep 1
+			fi
+			dest="$key:$host:18540"
+			[ "$proto" != TCP ] || dest="$dest,connect-timeout=1"
+			if [ "$stage" = live ]; then
+				printf 'live-%s\n' "$key" | ip netns exec bgr-client socat -T1 - "$dest" >"$output/$key-live.echo" 2>"$output/$key-live.log" &
+				marker_pids="$marker_pids $!"
+				continue
+			fi
+			printf '%s\n' "$stage" | ip netns exec bgr-client socat -T1 - "$dest" >"$output/$key-$stage.echo" || [ "$stage" = blocked ]
+			case "$stage" in
+				blocked) [ "$(cat "$rx")" = before ] ;;
+				*) grep -qx "$stage" "$rx" ;;
+			esac
+		done
+	done
+	# All four connections are already in flight. TCP connect timeouts
+	# are expected. Validate delivery independently at the receiving end.
+	for pid in $marker_pids; do wait "$pid" || true; done
+}
+
+drop_count() {
+	awk -v dns="$2" '
+		/meta l4proto/ && /counter packets/ && /drop/ {
+			if (($0 ~ /dport/) == dns)
+				for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)
+		}' "$1"
+}
+
 blocked_origin() {
 	! ip netns exec bgr-client ping -c 1 -W 1 192.0.2.2 >/dev/null 2>&1 &&
 		! ip netns exec bgr-client ping -6 -c 1 -W 1 fd41:2::2 >/dev/null 2>&1
@@ -104,6 +154,9 @@ ip -6 address show dev br-lan
 ip -6 address show dev bgr-wan
 wait_origin
 
+origin_probes before
+dns6 before
+[ -s "$output/dns6-before.reply" ]
 client_dns before-guard >"$output/dns-before-guard.txt" 2>&1
 put_setting '{"coreRestartGuard":true}' >"$output/restart-guard-settings.json"
 jq -e '.data.coreRestartGuard == true' "$output/restart-guard-settings.json" >/dev/null
@@ -111,8 +164,9 @@ if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
 
 # Delay the old core's graceful exit to observe the guard before replacement.
 kill -STOP "$core_pid"
-curl --fail --silent --show-error --max-time 150 --cookie "$cookie_jar" \
-	-H "X-CSRF-Token: $csrf_token" -X POST "$api/service/restart" >"$output/restart-guard-result.json" &
+curl --silent --show-error --max-time 150 --cookie "$cookie_jar" \
+	-o "$output/restart-guard-result.json" -w '%{http_code}' \
+	-H "X-CSRF-Token: $csrf_token" -X POST "$api/service/restart" >"$output/restart-guard-http-code" &
 restart_pid=$!
 remaining=10
 while ! nft list table inet boxctl_guard >"$output/restart-guard.nft" 2>/dev/null; do
@@ -123,13 +177,51 @@ done
 curl --fail --silent --max-time 3 --cookie "$cookie_jar" "$api/status" >"$output/restart-guard-active.json"
 jq -e '.data.restartGuard.active == true' "$output/restart-guard-active.json" >/dev/null
 kill -STOP "$manager_pid"
-# A stalled core could also time out. Require an actual pre-capture DNS drop.
+# The cleanup clock runs even while the manager is stopped. Run all
+# five probes concurrently and measure separate DNS and transport drops.
+nft list chain inet boxctl_guard restarting >"$output/live-before.nft"
+printf '\022\064\001\000\000\001\000\000\000\000\000\000\011localhost\000\000\001\000\001' |
+	ip netns exec bgr-client socat -T1 - UDP4:192.168.111.1:53 >"$output/live-dns4.reply" &
+dns_pid=$!
+origin_probes live
+wait "$dns_pid"
+nft list chain inet boxctl_guard restarting >"$output/live-restart-guard.nft"
+kill -CONT "$core_pid" "$manager_pid"
+if ! wait "$restart_pid" || ! grep -Eq '^2[0-9][0-9]$' "$output/restart-guard-http-code"; then
+	restart_pid=
+	cat "$output/restart-guard-http-code" "$output/restart-guard-result.json" >&2 || true
+	logread >"$output/restart-guard-logread.txt" || true
+	nft list ruleset >"$output/restart-guard-failure.nft" || true
+	curl -sS --max-time 5 --cookie "$cookie_jar" "$api/status" >"$output/restart-guard-failure.json" || true
+	exit 1
+fi
+restart_pid=
+[ ! -s "$output/live-dns4.reply" ]
+for key in TCP4 TCP6 UDP4 UDP6; do
+	[ "$(cat "$output/restart-$key.rx")" = before ]
+	[ ! -s "$output/$key-live.echo" ]
+done
+for dns in 0 1; do
+	before=$(drop_count "$output/live-before.nft" "$dns")
+	after=$(drop_count "$output/live-restart-guard.nft" "$dns")
+	required=4
+	[ "$dns" = 0 ] || required=1
+	[ -n "$before" ] && [ -n "$after" ] || exit 1
+	[ "$after" -ge "$((before + required))" ]
+done
+if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
+wait_origin
+# Replay the actual installed rules outside all lifecycle deadlines.
+nft -f "$output/restart-guard.nft"
 if client_dns during-guard >"$output/dns-during-guard.txt" 2>&1; then
 	echo 'LAN DNS answered while restarting' >&2
 	exit 1
 fi
 nft list chain inet boxctl_guard restarting >"$output/restart-guard-dns.nft"
 grep -Eq 'dport (53|domain) counter packets [1-9]' "$output/restart-guard-dns.nft"
+dns6 blocked
+[ ! -s "$output/dns6-blocked.reply" ]
+origin_probes blocked
 blocked_origin
 ip netns exec bgr-client ping -c 1 -W 1 192.168.111.1 >/dev/null
 ip netns exec bgr-client ping -6 -c 1 -W 1 fd41:1::1 >/dev/null
@@ -143,23 +235,15 @@ ip link set bgr-new up
 ip -6 address replace fd41:2::1/64 dev bgr-new nodad
 allow_fixture bgr-new
 blocked_origin
-kill -CONT "$manager_pid" "$core_pid"
-wait "$restart_pid"
-restart_pid=
+put_setting '{"coreRestartGuard":false}' >"$output/restart-guard-disabled.json"
 if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
 wait_origin
 client_dns after-guard >"$output/dns-after-guard.txt" 2>&1
 
-# Replay the exact rendered rule with a short lease while no lifecycle owns
-# it. Expiry must restore IPv4/IPv6 forwarding without manager cleanup.
-sed -E 's/timeout [0-9][^[:space:];,}]*/timeout 3s/g; s/ expires [0-9][^[:space:];,}]*//g' "$output/restart-guard.nft" >"$output/restart-guard-expiry.nft"
-nft -c -f "$output/restart-guard-expiry.nft"
-nft -f "$output/restart-guard-expiry.nft"
-blocked_origin
-sleep 3
-wait_origin
-put_setting '{"coreRestartGuard":false}' >"$output/restart-guard-disabled.json"
-if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
-printf 'restart guard: IPv4/IPv6 restart, router access, fw4 reload, new egress and kernel expiry passed\n'
+origin_probes after
+dns6 after
+[ -s "$output/dns6-after.reply" ]
+if grep -Eq 'timeout|expires|gc-interval' "$output/restart-guard.nft"; then exit 1; fi
+printf 'restart guard: IPv4/IPv6 restart, router access, fw4 reload, new egress and non-expiring protection passed\n'
 
 sh -x /mnt/integration-input/guest/capture-guard-flows.sh "$output/guard-flows" "$cookie_jar" "$csrf_token"

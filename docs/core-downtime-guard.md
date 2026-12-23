@@ -46,7 +46,17 @@ uci commit boxctl
 
 A procd restart can start the core. To leave only management running, use **Stop** in the panel after the restart. Set `capture_guard='enforce'` and restart to re-enable. Disable and apply before removing the package if normal forwarding should resume. For troubleshooting, inspect `nft list table inet boxctl_capture_guard`, `nft list flowtables` and the manager system log.
 
-The older **Blackhole during restart** control (`internal/app/restart_guard.go`) is an additional LAN-wide, five-minute lease for selected panel restarts of a running core. It requires disabled software and hardware offload and expires even after a crash. Its `CORE_RESTART_GUARD` setting and `boxctl fw guard-off` recovery command govern that leased table only. The persistent capture guard has its own UCI setting.
+## Blackhole during restart
+
+Enable **Blackhole during restart** (`coreRestartGuard`, stored as `CORE_RESTART_GUARD`) for additional LAN protection when restarting a running core from the panel. It requires gateway mode and disabled software and hardware flow offload. A fresh Start or Stop does not install this block.
+
+Before the previous generation stops, Boxctl installs `inet boxctl_guard` in one nftables transaction. It covers the selected LAN, the previous generation’s included interfaces or detected LAN minus its exclusions, and any still-protected ingress. Previous ingress alone grants no trusted route. A detected WAN in the protected list aborts the restart. On IPv4 and IPv6, prerouting drops TCP and UDP port 53 even to the router. It allows other router-local management, broadcast, multicast and trusted local routes, then drops other TCP and UDP before capture. Forwarding to untrusted interfaces is also blocked. Use the router IP for administration while DNS is blocked.
+
+The table has no timer. If replacement and rollback both fail, fix the fault and use **Start**. Stop, manager shutdown, `fw stop`, service cleanup, a normal fw4 reload and a manager crash leave the block in place. A replacement manager adopts it even in start-stopped mode. It converts live legacy timed sets atomically. Previously expired entries cannot be recovered. A full router reboot or external ruleset flush loses this in-kernel block. The independent capture guard has its own boot policy.
+
+Before releasing the block, including on cleanup retries, Boxctl checks the active generation, nft ownership, routing and firewall state, DNS configuration, running core, controller and required DNS readiness. To deliberately release protection without those checks, disable the option in Settings or run `boxctl fw guard-off` from the correct installation root. The panel’s **Firewall cleanup** action also removes the block and stops the core while preserving the setting for future restarts. These actions can restore direct forwarding where the separate capture policy permits it. Inspect `nft list table inet boxctl_guard` to confirm the live state.
+
+The VM fixture checks origin delivery for TCP and UDP on both IP families before, during and after a restart. It checks separate DNS and transport drop counters during the live restart. It replays the same table for slower DNS, local management, fw4 reload and renamed egress tests. A second scenario replays the saved table, kills both processes, checks that management-only startup and Stop retain the block, then verifies recovery after Start.
 
 ## Connections actions
 

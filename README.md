@@ -75,8 +75,10 @@ including upgrades whose UCI file has no `capture_guard` entry. Classified
 traffic stays protected during restarts, switches, recovery and core downtime.
 Normal firewall cleanup restores DNS and removes active capture. The
 independent guard keeps enforcing the saved classification. The optional
-**Blackhole during restart** setting adds a broader time-limited block on
-selected manual panel restarts and requires disabled flow offload.
+**Blackhole during restart** setting blocks LAN DNS and external TCP/UDP
+on selected manual panel restarts and requires disabled flow offload.
+If both replacement and rollback fail, the block remains until a verified
+Start or explicit release. Stop and manager restarts preserve it.
 
 For ordinary forwarding while the core is stopped, save **Off** in the capture
 protection setting and apply the service restart. Local recovery commands,

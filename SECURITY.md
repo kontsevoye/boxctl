@@ -81,10 +81,12 @@ firewall table keeps classified TCP/UDP from forwarding directly when the
 core or manager stops. A selective IPv4 pool permits unrelated IPv6 traffic.
 Broad capture blocks eligible IPv6 that the gateway cannot tunnel. Local
 router input remains available. The separate optional panel restart blackhole
-adds a wider five-minute forwarding block.
+blocks protected LAN DNS and routed external TCP/UDP for both IP families.
+The block has no timer. It survives manager failure until verified recovery,
+explicit disablement or emergency removal.
 
 The authenticated, CSRF-protected firewall cleanup removes capture and policy
-routes, restores DNS and stops the core. Gateway protection persists until
+routes, restores DNS, stops the core and releases the restart blackhole. Gateway protection persists until
 explicitly disabled and applied. Only the separately confirmed Connections
 reset flushes router-wide conntrack/NAT and attempts to close core sessions.
 See [capture protection and recovery](docs/core-downtime-guard.md) for the

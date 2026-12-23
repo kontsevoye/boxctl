@@ -16,14 +16,6 @@ import (
 
 type panelRestartKey struct{}
 
-func removeOneShotRestartGuard(ctx context.Context, candidate any, runner openwrt.Runner) error {
-	activation, ok := candidate.(*OpenWrtActivation)
-	if !ok {
-		return nil
-	}
-	return activation.withTransaction(ctx, false, func() error { return openwrt.RemoveRestartGuard(ctx, runner) })
-}
-
 func panelRestart(ctx context.Context, reason string) context.Context {
 	return context.WithValue(ctx, panelRestartKey{}, reason)
 }
@@ -34,6 +26,7 @@ type RestartTrafficGuard interface {
 	Enabled() (bool, error)
 	Begin(context.Context, engine.PreparedCore, string) (bool, error)
 	Verify(context.Context, engine.PreparedCore) error
+	Release(context.Context, engine.PreparedCore, func() error) error
 	Remove(context.Context) error
 	Status() web.RestartGuardStatus
 }
@@ -56,10 +49,34 @@ func (guard *openWrtRestartGuard) Status() web.RestartGuardStatus {
 	status := guard.status
 	status.ProtectedInterfaces = append([]string(nil), status.ProtectedInterfaces...)
 	status.TrustedInterfaces = append([]string(nil), status.TrustedInterfaces...)
-	if status.ExpiresAt != nil && !time.Now().Before(*status.ExpiresAt) {
-		status.Active = false
-	}
 	return status
+}
+
+func (guard *openWrtRestartGuard) recover(ctx context.Context) error {
+	var plan *openwrt.RestartGuardPlan
+	err := guard.activation.withTransaction(ctx, false, func() error {
+		var err error
+		plan, err = openwrt.RecoverRestartGuard(ctx, guard.runner)
+		return err
+	})
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	if err != nil {
+		guard.status.LastError = "Could not inspect restart protection; see system logs"
+	} else if plan != nil {
+		guard.status = web.RestartGuardStatus{Active: true, Reason: "recovery", ProtectedInterfaces: plan.Protected, TrustedInterfaces: plan.Trusted}
+	} else {
+		guard.status = web.RestartGuardStatus{}
+	}
+	return err
+}
+
+func previousIngress(plan openwrt.GatewayPlan) []string {
+	names := plan.IncludeInterfaces
+	if len(names) == 0 {
+		names = plan.GuardLANInterfaces
+	}
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(plan.ExcludeInterfaces, name) })
 }
 
 func (guard *openWrtRestartGuard) plan(ctx context.Context, settings RuntimeSettings, previous ...string) (openwrt.RestartGuardPlan, error) {
@@ -68,19 +85,26 @@ func (guard *openWrtRestartGuard) plan(ctx context.Context, settings RuntimeSett
 		return openwrt.RestartGuardPlan{}, err
 	}
 	protected := append([]string(nil), discovered.LANInterfaces...)
-	if settings.InterfaceMode == "explicit" && len(settings.Included) > 0 {
-		protected = append([]string(nil), settings.Included...)
+	if settings.InterfaceMode == "explicit" {
+		if len(settings.Included) != 0 || !settings.AutoDetectLAN {
+			protected = slices.Clone(settings.Included)
+		}
+	} else {
+		protected = slices.DeleteFunc(protected, func(name string) bool { return slices.Contains(settings.Excluded, name) })
 	}
-	protected = slices.DeleteFunc(protected, func(name string) bool { return slices.Contains(settings.Excluded, name) })
+	// Historical ingress never grants an egress exception. A stale LAN
+	// name may now refer to an uplink.
+	trusted := normalizeStringList(append(slices.Clone(discovered.LANInterfaces), protected...))
+	trusted = slices.DeleteFunc(trusted, func(name string) bool { return slices.Contains(discovered.WANInterfaces, name) })
 	protected = append(protected, previous...)
 	for _, name := range protected {
 		if slices.Contains(discovered.WANInterfaces, name) {
 			return openwrt.RestartGuardPlan{}, errors.New("restart guard cannot protect a WAN interface as LAN")
 		}
 	}
-	trusted := normalizeStringList(append(append([]string(nil), discovered.LANInterfaces...), protected...))
+
 	plan := openwrt.RestartGuardPlan{Protected: normalizeStringList(protected), Trusted: trusted}
-	_, err = openwrt.RenderRestartGuard(plan, openwrt.RestartGuardMaxLease)
+	_, err = openwrt.RenderRestartGuard(plan)
 	return plan, err
 }
 
@@ -128,53 +152,78 @@ func (guard *openWrtRestartGuard) Begin(ctx context.Context, _ engine.PreparedCo
 		if !check.Exists || !check.Owned || !check.PlanMatches || !check.PolicyMatches || !check.FirewallMatches {
 			return errors.New("cannot protect restart: active gateway ownership is not healthy")
 		}
-		// Include the old explicit ingress if settings now select another LAN,
-		// but never promote an excluded or WAN device to a trusted local egress.
-		previous := slices.DeleteFunc(append([]string(nil), active.Plan.IncludeInterfaces...), func(name string) bool { return slices.Contains(active.Plan.ExcludeInterfaces, name) })
+		previous := previousIngress(active.Plan)
+		installed, err := openwrt.RecoverRestartGuard(ctx, guard.runner)
+		if err != nil {
+			return err
+		}
+		if installed != nil {
+			previous = append(previous, installed.Protected...)
+		}
 		plan, err = guard.plan(ctx, settings, previous...)
 		if err != nil {
 			return err
 		}
-		if err := openwrt.RemoveRestartGuard(ctx, guard.runner); err != nil {
-			return err
-		}
-		return openwrt.ApplyRestartGuard(ctx, guard.runner, plan, openwrt.RestartGuardMaxLease)
+		return openwrt.ApplyRestartGuard(ctx, guard.runner, plan)
 	})
 	if err != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
+		// The commit may have succeeded even if readback failed.
+		recovery, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 		defer cancel()
-		return false, errors.Join(err, guard.Remove(cleanup))
+		return false, errors.Join(err, guard.recover(recovery))
 	}
-	expires := time.Now().UTC().Add(openwrt.RestartGuardMaxLease)
 	guard.mu.Lock()
-	guard.status = web.RestartGuardStatus{Active: true, Reason: reason, ExpiresAt: &expires, ProtectedInterfaces: plan.Protected, TrustedInterfaces: plan.Trusted}
+	guard.status = web.RestartGuardStatus{Active: true, Reason: reason, ProtectedInterfaces: plan.Protected, TrustedInterfaces: plan.Trusted}
 	guard.mu.Unlock()
 	return true, nil
 }
 
-func (guard *openWrtRestartGuard) Verify(ctx context.Context, _ engine.PreparedCore) error {
-	return guard.activation.withTransaction(ctx, false, func() error {
-		active, err := guard.activation.loadActiveGatewayState()
-		if err != nil {
+func (guard *openWrtRestartGuard) Verify(ctx context.Context, prepared engine.PreparedCore) error {
+	return guard.activation.withTransaction(ctx, false, func() error { return guard.verifyLocked(ctx, prepared) })
+}
+
+func (guard *openWrtRestartGuard) verifyLocked(ctx context.Context, prepared engine.PreparedCore) error {
+	active, err := guard.activation.loadActiveGatewayState()
+	if err != nil {
+		return err
+	}
+	if active.Engine != prepared.Engine || active.Controller != prepared.Controller {
+		return errors.New("active gateway belongs to another core")
+	}
+	check, err := guard.activation.gateway.Check(ctx, active.Plan)
+	if err != nil {
+		return err
+	}
+	if !check.Exists || !check.Owned || !check.PlanMatches || !check.PolicyMatches || !check.FirewallMatches {
+		return errors.New("replacement gateway state did not pass verification")
+	}
+	backup, err := guard.activation.loadDNSBackup()
+	if err != nil {
+		return err
+	}
+	return openwrt.NewDNSManager(guard.runner).Check(ctx, active.Plan, backup)
+}
+
+// Keep fw update/stop out of the final verification and removal window.
+func (guard *openWrtRestartGuard) Release(ctx context.Context, prepared engine.PreparedCore, ready func() error) error {
+	err := guard.activation.withTransaction(ctx, false, func() error {
+		if err := guard.verifyLocked(ctx, prepared); err != nil {
 			return err
 		}
-		check, err := guard.activation.gateway.Check(ctx, active.Plan)
-		if err != nil {
+		if err := ready(); err != nil {
 			return err
 		}
-		if !check.Exists || !check.Owned || !check.PlanMatches || !check.PolicyMatches || !check.FirewallMatches {
-			return errors.New("replacement gateway state did not pass verification")
-		}
-		backup, err := guard.activation.loadDNSBackup()
-		if err != nil {
-			return err
-		}
-		return openwrt.NewDNSManager(guard.runner).Check(ctx, active.Plan, backup)
+		return openwrt.RemoveRestartGuard(ctx, guard.runner)
 	})
+	return guard.recordRemoval(err)
 }
 
 func (guard *openWrtRestartGuard) Remove(ctx context.Context) error {
 	err := guard.activation.withTransaction(ctx, false, func() error { return openwrt.RemoveRestartGuard(ctx, guard.runner) })
+	return guard.recordRemoval(err)
+}
+
+func (guard *openWrtRestartGuard) recordRemoval(err error) error {
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
 	if err == nil {
@@ -196,25 +245,46 @@ func (lifecycle *Lifecycle) beginRestartGuard(ctx context.Context, current engin
 		return ctx, noop, err
 	}
 	lifecycle.guardInProgress = true
-	// Finish the transaction even if the browser disconnects. The target gets
-	// two minutes; bounded rollback/cleanup still fit within the five-minute
-	// kernel lease. Recovery is never allowed to renew the lease.
+	// Bound the operation even when the browser disconnects. Protection
+	// itself has no deadline.
 	operation, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	return operation, func() error {
 		defer cancel()
 		defer func() { lifecycle.guardInProgress = false }()
 		// A failed replacement AND rollback must not reopen forwarding.
-		// Leave the original bounded lease in place for a subsequent Start.
+		// Leave the guard in place for a subsequent Start.
 		if lifecycle.Snapshot().State != LifecycleRunning {
-			return errors.New("restart guard retained until recovery or kernel lease expiry")
+			return errors.New("restart guard retained until verified recovery or explicit release")
 		}
 		cleanup, cancelCleanup := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 		defer cancelCleanup()
-		if err := lifecycle.RestartGuard.Remove(cleanup); err != nil {
+		if err := lifecycle.releaseRestartGuard(cleanup); err != nil {
 			return fmt.Errorf("remove restart guard: %w", err)
 		}
 		return nil
 	}, nil
+}
+
+func (lifecycle *Lifecycle) restartGuardPending() bool {
+	if lifecycle.RestartGuard == nil {
+		return false
+	}
+	status := lifecycle.RestartGuard.Status()
+	return status.Active || status.LastError != ""
+}
+
+func (lifecycle *Lifecycle) releaseRestartGuard(ctx context.Context) error {
+	snapshot := lifecycle.Snapshot()
+	return lifecycle.RestartGuard.Release(ctx, snapshot.Prepared, func() error {
+		health, err := lifecycle.Core.Health(ctx)
+		if err != nil {
+			return err
+		}
+		if !health.Running || !health.ControllerReady || (snapshot.Prepared.Capture.DNS.Enabled && !health.DNSReady) {
+			return errors.New("core is not ready to release restart protection")
+		}
+		return ctx.Err()
+	})
 }
 
 // retryRestartGuardCleanup runs only between lifecycle operations. It cannot
@@ -224,12 +294,12 @@ func (lifecycle *Lifecycle) retryRestartGuardCleanup() {
 		return
 	}
 	defer lifecycle.opMu.Unlock()
-	if lifecycle.Snapshot().State != LifecycleRunning || lifecycle.RestartGuard.Status().LastError == "" {
+	if lifecycle.Snapshot().State != LifecycleRunning || !lifecycle.restartGuardPending() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 	defer cancel()
-	if err := lifecycle.RestartGuard.Remove(ctx); err != nil {
+	if err := lifecycle.releaseRestartGuard(ctx); err != nil {
 		lifecycle.Logger.Warn("retry restart guard cleanup", "error", err)
 	}
 }

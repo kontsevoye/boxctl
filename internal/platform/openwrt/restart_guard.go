@@ -8,15 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 )
 
 const RestartGuardTable = "boxctl_guard"
-const RestartGuardMaxLease = 5 * time.Minute
-const restartGuardOwner = "boxctl:restart-guard:v1:"
+const legacyRestartGuardOwner = "boxctl:restart-guard:v1:"
+const restartGuardOwner = "boxctl:restart-guard:v2:"
 
-// RestartGuardPlan protects LAN clients during a core restart. Timed ingress elements make
-// the drop rule inert even if the manager is killed without cleanup/restart.
+// RestartGuardPlan protects LAN clients during a core restart. Only verified
+// recovery or explicit intervention should reopen the packet path.
 type RestartGuardPlan struct {
 	Protected []string `json:"protected"`
 	Trusted   []string `json:"trusted"`
@@ -53,13 +52,10 @@ func (plan RestartGuardPlan) comment() string {
 // fallback address, and stop routed TCP/UDP before conntrack, REDIRECT or
 // TPROXY can hand traffic to a partially initialized core. Keep forward as
 // a backstop for other protocols and changes in the actual outgoing route.
-func RenderRestartGuard(plan RestartGuardPlan, lease time.Duration) (string, error) {
+func RenderRestartGuard(plan RestartGuardPlan) (string, error) {
 	plan = plan.normalized()
 	if err := plan.validate(); err != nil {
 		return "", err
-	}
-	if lease < time.Second || lease > RestartGuardMaxLease {
-		return "", errors.New("openwrt: restart guard lease must be between 1 and 300 seconds")
 	}
 	quote := func(names []string) string {
 		values := make([]string, len(names))
@@ -72,9 +68,6 @@ func RenderRestartGuard(plan RestartGuardPlan, lease time.Duration) (string, err
   comment %q
   set protected_lan {
     type ifname
-    flags timeout
-    timeout %ds
-    gc-interval 1s
     elements = { %s }
   }
   set trusted_local {
@@ -96,7 +89,7 @@ func RenderRestartGuard(plan RestartGuardPlan, lease time.Duration) (string, err
     iifname @protected_lan oifname != @trusted_local counter drop
   }
 }
-`, RestartGuardTable, plan.comment(), int(lease/time.Second), quote(plan.Protected), quote(plan.Trusted)), nil
+`, RestartGuardTable, plan.comment(), quote(plan.Protected), quote(plan.Trusted)), nil
 }
 
 // CheckRestartGuardSupport rejects configured offload and any live flowtable,
@@ -142,51 +135,124 @@ func CheckRestartGuardSupport(ctx context.Context, runner Runner) error {
 	return nil
 }
 
-func inspectRestartGuard(ctx context.Context, runner Runner) (exists bool, comment string, err error) {
+func inspectRestartGuard(ctx context.Context, runner Runner) (string, []byte, error) {
 	result, err := runner.Run(ctx, Command{Name: "nft", Args: []string{"-j", "list", "table", "inet", RestartGuardTable}})
 	if err != nil {
-		return false, "", err
+		return "", nil, err
 	}
 	if result.ExitCode != 0 {
 		if nftObjectMissing(result.Stderr) {
-			return false, "", nil
+			return "", nil, nil
 		}
-		return false, "", fmt.Errorf("openwrt: inspect restart guard: %s", strings.TrimSpace(string(result.Stderr)))
+		return "", nil, fmt.Errorf("openwrt: inspect restart guard: %s", strings.TrimSpace(string(result.Stderr)))
 	}
 	var listing nftListing
 	if err := json.Unmarshal(result.Stdout, &listing); err != nil {
-		return false, "", err
+		return "", nil, err
 	}
 	for _, object := range listing.NFTables {
 		if object.Table == nil || object.Table.Family != "inet" || object.Table.Name != RestartGuardTable {
 			continue
 		}
 		comment := object.Table.Comment
-		digest, err := hex.DecodeString(strings.TrimPrefix(comment, restartGuardOwner))
-		if !strings.HasPrefix(comment, restartGuardOwner) || err != nil || len(digest) != sha256.Size {
-			return true, comment, errors.New("openwrt: refusing to modify foreign inet boxctl_guard table")
+		prefix := restartGuardOwner
+		if strings.HasPrefix(comment, legacyRestartGuardOwner) {
+			prefix = legacyRestartGuardOwner
 		}
-		return true, comment, nil
+		digest, err := hex.DecodeString(strings.TrimPrefix(comment, prefix))
+		if !strings.HasPrefix(comment, prefix) || err != nil || len(digest) != sha256.Size {
+			return "", nil, errors.New("openwrt: refusing to modify foreign inet boxctl_guard table")
+		}
+		return comment, result.Stdout, nil
 	}
-	return false, "", errors.New("openwrt: nft returned no matching restart guard table")
+	return "", nil, errors.New("openwrt: nft returned no matching restart guard table")
+}
+
+// RecoverRestartGuard adopts the live ingress, even when settings have changed.
+// v1 used timed elements, which nft wraps in elem.val. Upgrade a live v1
+// table in a single transaction before starting any gateway cleanup.
+func RecoverRestartGuard(ctx context.Context, runner Runner) (*RestartGuardPlan, error) {
+	comment, data, err := inspectRestartGuard(ctx, runner)
+	if err != nil || comment == "" {
+		return nil, err
+	}
+	var listing struct {
+		NFTables []struct {
+			Set *struct {
+				Name string
+				Elem []json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &listing); err != nil {
+		return nil, err
+	}
+	var plan RestartGuardPlan
+	for _, obj := range listing.NFTables {
+		if obj.Set == nil {
+			continue
+		}
+		var names *[]string
+		switch obj.Set.Name {
+		case "protected_lan":
+			names = &plan.Protected
+		case "trusted_local":
+			names = &plan.Trusted
+		default:
+			continue
+		}
+		for _, raw := range obj.Set.Elem {
+			var name string
+			if json.Unmarshal(raw, &name) != nil {
+				var wrapped struct{ Elem struct{ Val string } }
+				if err := json.Unmarshal(raw, &wrapped); err != nil {
+					return nil, err
+				}
+				name = wrapped.Elem.Val
+			}
+			*names = append(*names, name)
+		}
+	}
+	plan = plan.normalized()
+	legacy := strings.HasPrefix(comment, legacyRestartGuardOwner)
+	if legacy && len(plan.Protected) == 0 {
+		// Already expired. There are no live ingress names to migrate.
+		return &plan, nil
+	}
+	if err := plan.validate(); err != nil {
+		return nil, err
+	}
+	expected := plan.comment()
+	if legacy {
+		expected = legacyRestartGuardOwner + strings.TrimPrefix(expected, restartGuardOwner)
+	}
+	if comment != expected {
+		return nil, errors.New("openwrt: restart guard sets do not match the installed plan")
+	}
+	if legacy {
+		if err := ApplyRestartGuard(ctx, runner, plan); err != nil {
+			return nil, err
+		}
+	}
+	return &plan, nil
 }
 
 // ApplyRestartGuard is serialized by the caller's host-global gateway lock.
-// Reapplying the same plan does not renew its kernel timeout.
-func ApplyRestartGuard(ctx context.Context, runner Runner, plan RestartGuardPlan, lease time.Duration) error {
-	body, err := RenderRestartGuard(plan, lease)
+// Preflight and commit the complete replacement, never a standalone delete.
+func ApplyRestartGuard(ctx context.Context, runner Runner, plan RestartGuardPlan) error {
+	body, err := RenderRestartGuard(plan)
 	if err != nil {
 		return err
 	}
-	exists, comment, err := inspectRestartGuard(ctx, runner)
+	comment, _, err := inspectRestartGuard(ctx, runner)
 	if err != nil {
 		return err
 	}
-	if exists {
+	if comment != "" {
 		if comment == plan.comment() {
 			return nil
 		}
-		return errors.New("openwrt: another restart guard plan is already installed")
+		body = "delete table inet " + RestartGuardTable + "\n" + body
 	}
 	if _, err := runOK(ctx, runner, Command{Name: "nft", Args: []string{"-c", "-f", "-"}, Stdin: []byte(body)}); err != nil {
 		return err
@@ -194,19 +260,19 @@ func ApplyRestartGuard(ctx context.Context, runner Runner, plan RestartGuardPlan
 	if _, err := runOK(ctx, runner, Command{Name: "nft", Args: []string{"-f", "-"}, Stdin: []byte(body)}); err != nil {
 		return err
 	}
-	exists, comment, err = inspectRestartGuard(ctx, runner)
+	comment, _, err = inspectRestartGuard(ctx, runner)
 	if err != nil {
 		return err
 	}
-	if !exists || comment != plan.comment() {
+	if comment != plan.comment() {
 		return errors.New("openwrt: restart guard installation could not be verified")
 	}
 	return nil
 }
 
 func RemoveRestartGuard(ctx context.Context, runner Runner) error {
-	exists, _, err := inspectRestartGuard(ctx, runner)
-	if err != nil || !exists {
+	comment, _, err := inspectRestartGuard(ctx, runner)
+	if err != nil || comment == "" {
 		return err
 	}
 	body := []byte("delete table inet " + RestartGuardTable + "\n")
@@ -216,8 +282,8 @@ func RemoveRestartGuard(ctx context.Context, runner Runner) error {
 	if _, err := runOK(ctx, runner, Command{Name: "nft", Args: []string{"-f", "-"}, Stdin: body}); err != nil {
 		return err
 	}
-	exists, _, err = inspectRestartGuard(ctx, runner)
-	if err == nil && exists {
+	comment, _, err = inspectRestartGuard(ctx, runner)
+	if err == nil && comment != "" {
 		return errors.New("openwrt: restart guard remains after removal")
 	}
 	return err

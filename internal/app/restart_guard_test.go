@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kontsevoye/boxctl/internal/engine"
+	"github.com/kontsevoye/boxctl/internal/platform/openwrt"
 	"github.com/kontsevoye/boxctl/internal/web"
 )
 
@@ -41,6 +42,15 @@ func (guard *restartGuardFake) Verify(context.Context, engine.PreparedCore) erro
 	err := guard.verifyErrs[0]
 	guard.verifyErrs = guard.verifyErrs[1:]
 	return err
+}
+func (guard *restartGuardFake) Release(ctx context.Context, prepared engine.PreparedCore, ready func() error) error {
+	if err := guard.Verify(ctx, prepared); err != nil {
+		return err
+	}
+	if err := ready(); err != nil {
+		return err
+	}
+	return guard.Remove(ctx)
 }
 func (guard *restartGuardFake) Remove(context.Context) error {
 	guard.core.event("guard-remove")
@@ -182,7 +192,7 @@ func TestPreparedPanelSwitchAndReconfigureGuard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if core.events[0] != "guard-install" || core.events[len(core.events)-2] != "commit" || core.events[len(core.events)-1] != "guard-remove" || guard.status.Active {
+		if core.events[0] != "guard-install" || core.events[len(core.events)-3] != "commit" || core.events[len(core.events)-1] != "guard-remove" || guard.status.Active {
 			t.Fatalf("switch=%v events=%v", switchProfile, core.events)
 		}
 	}
@@ -264,5 +274,59 @@ func TestMonitorCrashDoesNotInstallRestartGuard(t *testing.T) {
 	}
 	if !slices.Contains(core.events, "gateway-deactivate") {
 		t.Fatalf("crash did not clean capture: %v", core.events)
+	}
+}
+
+func TestRestartGuardExcludeToExplicit(t *testing.T) {
+	guard := openWrtRestartGuard{activation: &OpenWrtActivation{gateway: fakeGatewayController{}}}
+	old := openwrt.GatewayPlan{GuardLANInterfaces: []string{"old-lan", "guest", "eth1"}, ExcludeInterfaces: []string{"eth1", "guest"}}
+	settings := RuntimeSettings{InterfaceMode: "explicit", Included: []string{"new-lan"}, Excluded: []string{"new-lan"}}
+	plan, err := guard.plan(context.Background(), settings, previousIngress(old)...)
+	if err != nil || !slices.Equal(plan.Protected, []string{"new-lan", "old-lan"}) || !slices.Equal(plan.Trusted, []string{"br-lan", "new-lan"}) {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+	if _, err := guard.plan(context.Background(), settings, "eth1"); err == nil {
+		t.Fatal("accepted WAN as previous LAN")
+	}
+}
+
+func TestGuardedStopAndLateStart(t *testing.T) {
+	lifecycle, core, guard := guardedLifecycle(t)
+	guard.status.Active = true
+	if err := lifecycle.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	guard.verifyErrs = []error{errors.New("missing capture")}
+	if err := lifecycle.Start(context.Background()); err == nil {
+		t.Fatal("unverified start succeeded")
+	}
+	if !guard.status.Active || slices.Contains(core.events, "guard-remove") {
+		t.Fatal(core.events)
+	}
+	core.prepared = prepareLifecycleOwnedRuntime(t, t.TempDir())
+	if err := lifecycle.Start(context.Background()); err != nil || guard.status.Active {
+		t.Fatalf("%v %v", err, core.events)
+	}
+}
+
+func TestGuardCleanupRetryChecksLiveGeneration(t *testing.T) {
+	lifecycle, core, guard := guardedLifecycle(t)
+	lifecycle.defaults()
+	guard.status.Active = true
+	guard.status.LastError = "cleanup failed"
+	guard.verifyErrs = []error{errors.New("fw stop")}
+	lifecycle.retryRestartGuardCleanup()
+	core.health.ControllerReady = false
+	lifecycle.retryRestartGuardCleanup()
+	core.health.ControllerReady = true
+	lifecycle.snap.Prepared.Capture.DNS.Enabled = true
+	lifecycle.retryRestartGuardCleanup()
+	if !guard.status.Active || slices.Contains(core.events, "guard-remove") {
+		t.Fatal(core.events)
+	}
+	core.health.DNSReady = true
+	lifecycle.retryRestartGuardCleanup()
+	if guard.status.Active || !slices.Contains(core.events, "guard-remove") {
+		t.Fatal(core.events)
 	}
 }

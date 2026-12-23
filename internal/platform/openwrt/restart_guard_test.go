@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 func guardTestPlan() RestartGuardPlan {
@@ -21,13 +20,13 @@ func missingGuardStep() runnerStep {
 	return runnerStep{result: Result{ExitCode: 1, Stderr: []byte("No such file or directory")}}
 }
 
-func TestRestartGuardBoundaryAndLease(t *testing.T) {
+func TestRestartGuardBoundaryWithoutExpiry(t *testing.T) {
 	plan := guardTestPlan()
-	body, err := RenderRestartGuard(plan, RestartGuardMaxLease)
+	body, err := RenderRestartGuard(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"table inet boxctl_guard", "type ifname", "flags timeout", "timeout 300s", "priority -10", "iifname @protected_lan oifname != @trusted_local counter drop"} {
+	for _, want := range []string{"table inet boxctl_guard", "type ifname", "priority -10", "iifname @protected_lan oifname != @trusted_local counter drop"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q in %s", want, body)
 		}
@@ -40,31 +39,26 @@ func TestRestartGuardBoundaryAndLease(t *testing.T) {
 			t.Fatalf("missing or misplaced %q in %s", rule, body)
 		}
 	}
-	for _, forbidden := range []string{"hook input", "hook output", "ip saddr", "ip6 saddr", "ct state established accept", "wan"} {
+	for _, forbidden := range []string{"timeout", "expires", "gc-interval", "hook input", "hook output", "ip saddr", "ip6 saddr", "ct state established accept", "wan"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("unexpected %q in %s", forbidden, body)
-		}
-	}
-	for _, lease := range []time.Duration{0, time.Millisecond, RestartGuardMaxLease + time.Second} {
-		if _, err := RenderRestartGuard(plan, lease); err == nil {
-			t.Errorf("accepted lease %s", lease)
 		}
 	}
 	for _, name := range []string{"", "lo", "br-lan\"; drop", "interface-name-too-long"} {
 		bad := guardTestPlan()
 		bad.Protected = []string{name}
-		if _, err := RenderRestartGuard(bad, time.Second); err == nil {
+		if _, err := RenderRestartGuard(bad); err == nil {
 			t.Errorf("accepted interface %q", name)
 		}
 	}
 }
 
-func TestRestartGuardAtomicInstallAndNonRenewingIdempotence(t *testing.T) {
+func TestRestartGuardAtomicInstallAndIdempotence(t *testing.T) {
 	plan := guardTestPlan()
 	owned := runnerStep{result: Result{Stdout: guardTableJSON(plan.comment())}}
 	runner := &recordingRunner{steps: []runnerStep{missingGuardStep(), {}, {}, owned, owned}}
 	for range 2 {
-		if err := ApplyRestartGuard(context.Background(), runner, plan, RestartGuardMaxLease); err != nil {
+		if err := ApplyRestartGuard(context.Background(), runner, plan); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -83,14 +77,14 @@ func TestRestartGuardRejectsForeignAndFailedPreflight(t *testing.T) {
 		if remove {
 			err = RemoveRestartGuard(context.Background(), runner)
 		} else {
-			err = ApplyRestartGuard(context.Background(), runner, guardTestPlan(), time.Minute)
+			err = ApplyRestartGuard(context.Background(), runner, guardTestPlan())
 		}
 		if err == nil || !strings.Contains(err.Error(), "foreign") || len(runner.commands) != 1 {
 			t.Fatalf("foreign table modified: %v %+v", err, runner.commands)
 		}
 	}
 	runner := &recordingRunner{steps: []runnerStep{missingGuardStep(), {result: Result{ExitCode: 1, Stderr: []byte("unsupported timeout")}}}}
-	if err := ApplyRestartGuard(context.Background(), runner, guardTestPlan(), time.Minute); err == nil || len(runner.commands) != 2 {
+	if err := ApplyRestartGuard(context.Background(), runner, guardTestPlan()); err == nil || len(runner.commands) != 2 {
 		t.Fatalf("failed preflight committed: %v %+v", err, runner.commands)
 	}
 }
@@ -130,5 +124,50 @@ func TestRestartGuardRejectsConfiguredAndLiveOffload(t *testing.T) {
 		if err := CheckRestartGuardSupport(context.Background(), runner); (err != nil) != live {
 			t.Fatalf("live=%v err=%v", live, err)
 		}
+	}
+}
+
+func TestRecoverRestartGuardAfterManagerCrash(t *testing.T) {
+	plan := guardTestPlan()
+	for _, legacy := range []bool{false, true} {
+		comment, element := plan.comment(), `"br-lan"`
+		if legacy {
+			comment = legacyRestartGuardOwner + strings.TrimPrefix(comment, restartGuardOwner)
+			element = `{"elem":{"val":"br-lan","timeout":300,"expires":5}}`
+		}
+		data := `{"nftables":[{"table":{"family":"inet","name":"boxctl_guard","comment":"` + comment + `"}},
+			{"set":{"name":"protected_lan","elem":[` + element + `]}},
+			{"set":{"name":"trusted_local","elem":["br-local","br-lan"]}}]}`
+		live := runnerStep{result: Result{Stdout: []byte(data)}}
+		runner := &recordingRunner{steps: []runnerStep{live, live, {}, {}, {result: Result{Stdout: guardTableJSON(plan.comment())}}}}
+		got, err := RecoverRestartGuard(context.Background(), runner)
+		if err != nil || got == nil || got.comment() != plan.comment() {
+			t.Fatalf("legacy=%v plan=%+v err=%v", legacy, got, err)
+		}
+		if !legacy {
+			if len(runner.commands) != 1 {
+				t.Fatal("startup modified current protection")
+			}
+			continue
+		}
+		if len(runner.commands) != 5 {
+			t.Fatal(runner.commands)
+		}
+		for _, cmd := range runner.commands[2:4] {
+			body := string(cmd.Stdin)
+			if !strings.HasPrefix(body, "delete table inet boxctl_guard\ntable inet boxctl_guard {") || strings.Contains(body, "timeout") || !strings.Contains(body, plan.comment()) {
+				t.Fatalf("unsafe upgrade: %s", body)
+			}
+		}
+	}
+}
+
+func TestRestartGuardReplacementFailureKeepsOldTable(t *testing.T) {
+	old := guardTestPlan()
+	next := guardTestPlan()
+	next.Protected = append(next.Protected, "new-lan")
+	runner := &recordingRunner{steps: []runnerStep{{result: Result{Stdout: guardTableJSON(old.comment())}}, {result: Result{ExitCode: 1}}}}
+	if err := ApplyRestartGuard(context.Background(), runner, next); err == nil || len(runner.commands) != 2 || !strings.Contains(string(runner.commands[1].Stdin), next.comment()) || strings.Join(runner.commands[1].Args, " ") != "-c -f -" {
+		t.Fatal("replacement was not a single preflight")
 	}
 }

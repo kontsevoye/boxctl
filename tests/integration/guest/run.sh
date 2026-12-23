@@ -532,7 +532,11 @@ assert_stopped() {
 	[ -z "$(exact_pid "$mihomo_binary" 2>/dev/null || true)" ] || die 'Mihomo survived service stop'
 	[ -z "$(exact_pid "$sing_box_binary" 2>/dev/null || true)" ] || die 'sing-box survived service stop'
 	! nft list table inet clash >/dev/null 2>&1 || die 'nft table survived service stop'
-	! nft list table inet boxctl_guard >/dev/null 2>&1 || die 'restart guard survived service stop'
+	if [ "${1:-}" = guarded ]; then
+		nft list table inet boxctl_guard >"$output/retained-guard.nft" || die 'restart guard lost while stopped'
+	else
+		! nft list table inet boxctl_guard >/dev/null 2>&1 || die 'unexpected restart guard'
+	fi
 	! ip -N -4 rule show | grep -Eq '^1000:.*proto 196' || die 'policy rule survived service stop'
 	! ip -N -4 route show table 100 | grep -Eq '^(local|2) default dev lo.*proto 196' || die 'policy route survived service stop'
 	[ ! -e "$process_state" ] || die 'process state survived service stop'
@@ -588,7 +592,7 @@ assert_engine_dataplane mihomo mihomo-tagged
 assert_dns_upstream mihomo-tagged
 assert_status_resources mihomo-tagged || die 'tagged Mihomo process resource status is incomplete'
 
-note 'verifying panel restart traffic guard and kernel expiry'
+note 'verifying panel restart traffic guard without expiry'
 sh -x "$input/guest/restart-guard.sh" "$output" "$manager_pid" "$core_pid" "$csrf_token" >"$output/restart-guard-traffic.log" 2>&1 || die 'restart guard traffic test failed'
 wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || {
 	capture_service_diagnostics
@@ -779,7 +783,7 @@ assert_dns_upstream mihomo-reload
 
 note 'checking panel firewall recovery while running and already stopped'
 nft list table inet clash >"${output}/recovery-capture.nft"
-sed -E 's/ expires [0-9][^[:space:];,}]*//g' "${output}/restart-guard.nft" >"${output}/recovery-guard.nft"
+cp "$output/restart-guard.nft" "$output/recovery-guard.nft"
 nft add table inet boxctl_integration_foreign
 nft -f "${output}/recovery-guard.nft"
 curl --fail --silent --show-error --max-time 30 --cookie "$cookie_jar" \
@@ -816,8 +820,18 @@ kill -KILL "$core_pid" "$crashed_manager_pid"
 # procd retains --start-stopped even after the successful Start consumed the marker.
 wait_replacement_manager "$crashed_manager_pid" || die 'manager did not respawn after the interrupted recovery'
 wait_management_authentication || die 'management did not recover after the interrupted recovery'
-assert_stopped
+assert_stopped guarded
 assert_dns_restored interrupted-startup
+curl -fsS --cookie "$cookie_jar" "$api/status" | jq -e '.data.restartGuard.active and (.data.restartGuard.expiresAt == null)' >/dev/null
+curl -fsS --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -X POST "$api/service/stop" >/dev/null
+BOXCTL_ROOT="$root" "$root/bin/boxctl" fw stop
+fw4 reload
+assert_stopped guarded
+curl -fsS --max-time 60 --cookie "$cookie_jar" -H "X-CSRF-Token: $csrf_token" -X POST "$api/service/start" >"$output/guard-retry.json"
+wait_managed_engine mihomo "$mihomo_binary" "$mihomo_profile" || die 'guarded retry failed'
+assert_engine_dataplane mihomo guard-retry
+assert_dns_upstream guard-retry
+! nft list table inet boxctl_guard >/dev/null 2>&1 || die 'guard retained after verified retry'
 nft list table inet boxctl_integration_foreign >/dev/null || die 'startup recovery deleted a foreign table'
 nft delete table inet boxctl_integration_foreign
 

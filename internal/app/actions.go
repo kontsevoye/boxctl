@@ -531,8 +531,7 @@ func (actions *Actions) firewall(ctx context.Context, action, reportedTUN string
 			return settingsStore.SaveSettings(settingsRelativePath, settings.Raw)
 		})
 	case "stop":
-		deactivateErr := oneShot.Activation.Deactivate(ctx, engine.PreparedCore{})
-		return errors.Join(deactivateErr, removeOneShotRestartGuard(ctx, oneShot.Activation, actions.runner))
+		return oneShot.Activation.Deactivate(ctx, engine.PreparedCore{})
 	case "start", "update", "diagnose":
 		active, ok := oneShot.Activation.(activeGenerationProvider)
 		if !ok {
@@ -615,9 +614,7 @@ func (actions *Actions) Cleanup(ctx context.Context) (returnErr error) {
 		return err
 	}
 	defer func() { returnErr = errors.Join(returnErr, ownerLock.Unlock()) }()
-	deactivateErr := oneShot.Activation.Deactivate(ctx, engine.PreparedCore{})
-	guardErr := removeOneShotRestartGuard(ctx, oneShot.Activation, actions.runner)
-	if err := errors.Join(deactivateErr, guardErr); err != nil {
+	if err := oneShot.Activation.Deactivate(ctx, engine.PreparedCore{}); err != nil {
 		return err
 	}
 	locks, err := state.NewStore(actions.openWrtLockRoot)
@@ -1151,17 +1148,17 @@ func defaultServeRuntime(ctx context.Context, root string, options serveBuildOpt
 	}
 	var restartGuard *openWrtRestartGuard
 	if !options.NoGateway && !options.NoCore {
+		restartGuard = &openWrtRestartGuard{activation: openWrtActivation, runner: runner}
+		lifecycle.RestartGuard = restartGuard
+		recoverContext, cancelRecover := context.WithTimeout(ctx, openWrtRollbackTimeout)
+		recoverErr := restartGuard.recover(recoverContext)
+		cancelRecover()
+		if recoverErr != nil {
+			logger.Error("restart guard recovery failed; management recovery remains available", "error", recoverErr)
+		}
 		if err := openWrtActivation.configureGuard(ctx, options.ManagementConfig.CaptureGuard); err != nil {
 			openWrtActivation.pendingGuardMode = &options.ManagementConfig.CaptureGuard
 			logger.Error("gateway protection needs recovery; management remains available", "error", err)
-		}
-		restartGuard = &openWrtRestartGuard{activation: openWrtActivation, runner: runner}
-		lifecycle.RestartGuard = restartGuard
-		cleanupContext, cancelCleanup := context.WithTimeout(ctx, openWrtRollbackTimeout)
-		cleanupErr := restartGuard.Remove(cleanupContext)
-		cancelCleanup()
-		if cleanupErr != nil {
-			logger.Error("stale restart guard cleanup could not be verified; management recovery remains available", "error", cleanupErr)
 		}
 	}
 	lifecycle.OnStarted = func(prepared engine.PreparedCore) error {

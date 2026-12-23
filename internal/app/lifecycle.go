@@ -144,6 +144,9 @@ func (lifecycle *Lifecycle) startLocked(ctx context.Context) error {
 	}
 	current := lifecycle.Snapshot()
 	if current.State == LifecycleRunning {
+		if lifecycle.restartGuardPending() {
+			return lifecycle.releaseRestartGuard(ctx)
+		}
 		return nil
 	}
 	if current.State == LifecycleCleanupFailed {
@@ -171,9 +174,8 @@ func (lifecycle *Lifecycle) startLocked(ctx context.Context) error {
 	if err != nil {
 		return lifecycle.fail(fmt.Errorf("prepare active core: %w", err))
 	}
-	// An explicit retry after a failed guarded rollback inherits the remaining
-	// lease. Verify the replacement gateway before lifting the existing guard.
-	retained := lifecycle.RestartGuard != nil && !lifecycle.guardInProgress && lifecycle.RestartGuard.Status().Active
+	// An explicit retry after a failed guarded rollback inherits the guard.
+	retained := !lifecycle.guardInProgress && lifecycle.restartGuardPending()
 	if retained {
 		lifecycle.guardInProgress = true
 		defer func() { lifecycle.guardInProgress = false }()
@@ -185,7 +187,7 @@ func (lifecycle *Lifecycle) startLocked(ctx context.Context) error {
 	if retained {
 		cleanup, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
 		defer cancel()
-		return lifecycle.RestartGuard.Remove(cleanup)
+		return lifecycle.releaseRestartGuard(cleanup)
 	}
 	return nil
 }
@@ -632,16 +634,9 @@ func (lifecycle *Lifecycle) Stop(ctx context.Context) error {
 		return err
 	}
 	defer lifecycle.opMu.Unlock()
-	err := lifecycle.stopLocked(ctx)
-	if lifecycle.RestartGuard != nil {
-		status := lifecycle.RestartGuard.Status()
-		if status.Active || status.LastError != "" {
-			cleanup, cancel := context.WithTimeout(context.Background(), openWrtRollbackTimeout)
-			defer cancel()
-			err = errors.Join(err, lifecycle.RestartGuard.Remove(cleanup))
-		}
-	}
-	return err
+	// Stop is also used during manager shutdown. A pending guarded restart
+	// survives until a verified Start or an explicit recovery action.
+	return lifecycle.stopLocked(ctx)
 }
 
 func (lifecycle *Lifecycle) stopLocked(ctx context.Context) error {
