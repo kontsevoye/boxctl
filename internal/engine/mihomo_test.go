@@ -83,7 +83,7 @@ func TestMihomoPrepareValidateAndVersion(t *testing.T) {
 		"external-controller: \"127.0.0.1:9090\"",
 		"secret: \"secret\"",
 		"routing-mark: 2",
-		"proxy-groups: [{name: USER, type: select, proxies: [DIRECT]}]",
+		"proxy-groups: [{name: USER, type: select, proxies: [DIRECT], empty-fallback: REJECT}]",
 	} {
 		if !strings.Contains(string(runtimeConfig), expected) {
 			t.Errorf("runtime config missing %q:\n%s", expected, runtimeConfig)
@@ -103,6 +103,14 @@ func TestMihomoPrepareValidateAndVersion(t *testing.T) {
 	if !strings.Contains(string(record), "-t") || !strings.Contains(string(record), prepared.RuntimeConfigPath) || !strings.Contains(string(record), "-d "+dir) {
 		t.Fatalf("native validation arguments were not used: %s", record)
 	}
+	// Older binaries accept -t while silently ignoring empty-fallback.
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Validate(context.Background(), prepared); err == nil || !strings.Contains(err.Error(), "empty-fallback") {
+		t.Fatalf("legacy validation = %v", err)
+	}
+	binary, _, _ = writeFakeMihomo(t, dir)
 	version, err := driver.Version(context.Background(), binary)
 	if err != nil || version != "Mihomo Meta v-test" {
 		t.Fatalf("Version() = %q, %v", version, err)
@@ -512,6 +520,7 @@ test_mode=0
 config=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    -config) echo "empty fallback proxy 'boxctl-missing' not found"; exit 1 ;;
     -t) test_mode=1 ;;
     -f) shift; config="$1" ;;
   esac

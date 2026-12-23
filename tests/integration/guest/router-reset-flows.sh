@@ -74,10 +74,34 @@ counts >"$out/while-stale"
 awk 'NR == FNR { previous[FNR]=$1; next } $1 <= previous[FNR] { exit 1 } END { if (NR != 8) exit 1 }' "$out/before-stale" "$out/while-stale"
 flows >"$out/stale.ct"
 [ "$(grep -c '\[OFFLOAD\]' "$out/stale.ct" || true)" -eq 4 ]
+# Reproduce the UI sequence. Core close alone cannot retire a stale
+# kernel flow. Compare the same senders, table handle and conntrack IDs.
+snapshot_routes() {
+ for family in -4 -6; do
+  ip "$family" rule show
+  ip "$family" route show table all | sed 's/ expires [^ ]*//g' | sort
+ done
+}
+snapshot_routes >"$out/before.routes"
+curl -fsS --max-time 30 --cookie "$cookie" -H "X-CSRF-Token: $csrf" -X DELETE "$api/core/connections" >/dev/null
+sleep 1
+flows >"$out/core.ct"
+counts >"$out/core.rx"
+nft -a list flowtable inet fw4 ft >"$out/core.ft"
+cmp "$out/before.ft" "$out/core.ft"
+for phase in stale core; do
+ sed -n 's/.* id=\([0-9][0-9]*\).*/\1/p' "$out/$phase.ct" | sort >"$out/$phase.sorted"
+done
+cmp "$out/stale.sorted" "$out/core.sorted"
+awk 'NR == FNR { previous[FNR]=$1; next } $1 <= previous[FNR] { exit 1 } END { if (NR != 8) exit 1 }' "$out/while-stale" "$out/core.rx"
+snapshot_routes >"$out/core.routes"
+cmp "$out/before.routes" "$out/core.routes"
 # No sender is paused or replaced. Sample immediately at the HTTP response
 # and again after multiple TCP retransmits / hundreds of UDP sends.
 curl -fsS --max-time 40 --cookie "$cookie" -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' --data '{"confirm":true}' "$api/router/connections/reset" >"$out/result.json"
 counts >"$out/at-response"
+snapshot_routes >"$out/router.routes"
+cmp "$out/before.routes" "$out/router.routes"
 direct4=$(wc -c <"$out/DIRECT4.echo")
 direct6=$(wc -c <"$out/DIRECT6.echo")
 sleep 5

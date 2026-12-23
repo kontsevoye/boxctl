@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -288,6 +289,22 @@ func firstPortFor(plan CapturePlan, method CaptureMethod) uint16 {
 func (d *MihomoDriver) Validate(ctx context.Context, prepared PreparedCore) error {
 	if err := validatePreparedMihomo(prepared); err != nil {
 		return err
+	}
+	// Older cores silently ignore unknown group fields. Require the native
+	// parser to reject an intentionally missing fallback before activation.
+	data, err := os.ReadFile(prepared.RuntimeConfigPath)
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(data, []byte("empty-fallback")) {
+		const probe = "proxy-groups: [{name: probe, type: select, proxies: [REJECT], empty-fallback: boxctl-missing}]"
+		output, probeErr := runCommandGroup(ctx, prepared.BinaryPath, []string{"-t", "-d", prepared.HomeDir, "-config", base64.StdEncoding.EncodeToString([]byte(probe))}, prepared.Env)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if probeErr == nil || !strings.Contains(output, "empty fallback proxy 'boxctl-missing' not found") {
+			return errors.New("Mihomo must support empty-fallback to prevent direct traffic from empty groups")
+		}
 	}
 	args := []string{"-t", "-d", prepared.HomeDir, "-f", prepared.RuntimeConfigPath}
 	output, err := runCommandGroup(ctx, prepared.BinaryPath, args, prepared.Env)

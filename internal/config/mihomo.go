@@ -304,6 +304,10 @@ func WriteMihomoRuntime(sourcePath, destinationPath string, patch MihomoPatch) e
 		return err
 	}
 
+	runtimeConfig, err = hardenMihomo(runtimeConfig)
+	if err != nil {
+		return err
+	}
 	dir := filepath.Dir(destinationPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create runtime config directory: %w", err)
