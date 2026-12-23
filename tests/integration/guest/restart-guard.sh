@@ -12,11 +12,18 @@ cookie_jar=/tmp/boxctl-integration-cookies
 root=/opt/boxctl
 restart_pid=
 probe_pids=
+probe_dir=$(mktemp -d /tmp/restart-probes.XXXXXX)
 
 cleanup() {
+	result=$?
 	set +e
-	for pid in $probe_pids; do kill "$pid" 2>/dev/null; done
 	kill -CONT "$manager_pid" "$core_pid" 2>/dev/null
+	if [ "$result" != 0 ]; then
+		probe_snapshot failure
+		nft list ruleset >"$output/restart-failure.nft"
+	fi
+	for pid in $probe_pids; do kill "$pid" 2>/dev/null; done
+	cp "$probe_dir"/* "$output/"
 	[ -z "$restart_pid" ] || wait "$restart_pid"
 	BOXCTL_ROOT="$root" "$root/bin/boxctl" fw guard-off >/dev/null 2>&1
 	ip netns del bgr-client
@@ -44,7 +51,7 @@ put_setting() {
 
 allow_fixture() {
 	nft insert rule inet fw4 input iifname "$1" meta l4proto ipv6-icmp accept comment "boxctl-guard-integration"
-	nft insert rule inet fw4 forward iifname br-lan oifname "$1" accept comment "boxctl-guard-integration"
+	nft insert rule inet fw4 forward iifname br-lan oifname "$1" counter accept comment "boxctl-guard-integration"
 	nft insert rule inet fw4 forward iifname "$1" oifname br-lan accept comment "boxctl-guard-integration"
 }
 
@@ -71,39 +78,84 @@ dns6() {
 		ip netns exec bgr-client socat -T2 - 'UDP6:[fd41:1::1]:53,bind=[fd41:1::2]' >"$output/dns6-$1.reply"
 }
 
-# Measure delivered bytes independently of client timeouts and ICMP.
+# Keep the delivery oracle on guest tmpfs. The host's 9p share only gets
+# snapshots, never a concurrent reader and writer for the same file.
+probe_snapshot() {
+	{
+		ip netns exec bgr-origin nft list table inet probe
+		ip netns exec bgr-origin cat /proc/net/snmp /proc/net/snmp6 /proc/net/udp /proc/net/udp6
+		ip netns exec bgr-client cat /proc/net/snmp /proc/net/snmp6
+		nft -a list chain inet fw4 forward
+		ip route get 192.0.2.2
+		ip -6 route get fd41:2::2
+		ip neigh show
+	} >"$output/restart-$1.stats" 2>&1
+}
+
+# Poll only the receiver. Never retransmit a lost marker. Exact comparison
+# also rejects delayed deliveries from either protected interval.
+check_origin() {
+	case "$1" in
+		before|live) printf 'before\n' ;;
+		restored|blocked) printf 'before\nrestored\n' ;;
+		after) printf 'before\nrestored\nafter\n' ;;
+	esac >"$probe_dir/expected"
+	for key in TCP4 TCP6 UDP4 UDP6; do
+		rx="$probe_dir/restart-$key.rx"
+		remaining=4
+		until cmp -s "$probe_dir/expected" "$rx"; do
+			if [ "$remaining" -eq 0 ]; then
+				echo "Unexpected $key delivery at $1" >&2
+				cat "$rx" >&2
+				return 1
+			fi
+			sleep 1
+			remaining=$((remaining - 1))
+		done
+	done
+}
+
 origin_probes() {
 	stage=$1
-	marker_pids=
+	tcp_pids=
+	udp_pids=
 	for family in 4 6; do
 		case "$family" in 4) host=192.0.2.2 ;; 6) host='[fd41:2::2]' ;; esac
 		for proto in TCP UDP; do
 			key=$proto$family
-			rx="$output/restart-$key.rx"
+			rx="$probe_dir/restart-$key.rx"
 			if [ "$stage" = before ]; then
 				: >"$rx"
-				case "$proto" in TCP) listener=LISTEN ;; UDP) listener=RECVFROM ;; esac
-				ip netns exec bgr-origin socat "$key-$listener:18540,bind=$host,reuseaddr,fork" "SYSTEM:tee -a $rx" &
+				# RECV keeps a single unconnected socket for all source ports.
+				# No UDP echo, fork, or reply timeout is involved.
+				case "$proto" in
+					UDP) listener="$key-RECV:18540,bind=$host" ;;
+					TCP) listener="$key-LISTEN:18540,bind=$host,reuseaddr,fork" ;;
+				esac
+				ip netns exec bgr-origin socat -d -d -u "$listener" "OPEN:$rx,append" 2>"$probe_dir/$key.server" &
 				probe_pids="$probe_pids $!"
 				sleep 1
+				kill -0 "$!"
 			fi
 			dest="$key:$host:18540"
 			[ "$proto" != TCP ] || dest="$dest,connect-timeout=1"
-			if [ "$stage" = live ]; then
-				printf 'live-%s\n' "$key" | ip netns exec bgr-client socat -T1 - "$dest" >"$output/$key-live.echo" 2>"$output/$key-live.log" &
-				marker_pids="$marker_pids $!"
-				continue
-			fi
-			printf '%s\n' "$stage" | ip netns exec bgr-client socat -T1 - "$dest" >"$output/$key-$stage.echo" || [ "$stage" = blocked ]
-			case "$stage" in
-				blocked) [ "$(cat "$rx")" = before ] ;;
-				*) grep -qx "$stage" "$rx" ;;
+			printf '%s\n' "$stage" | ip netns exec bgr-client socat -T1 -u - "$dest" 2>"$probe_dir/$key-$stage.log" &
+			case "$proto" in
+				TCP) tcp_pids="$tcp_pids $!" ;;
+				UDP) udp_pids="$udp_pids $!" ;;
 			esac
 		done
 	done
-	# All four connections are already in flight. TCP connect timeouts
-	# are expected. Validate delivery independently at the receiving end.
-	for pid in $marker_pids; do wait "$pid" || true; done
+	for pid in $udp_pids; do wait "$pid"; done
+	for pid in $tcp_pids; do
+		if ! wait "$pid"; then
+			case "$stage" in live|blocked) ;; *) return 1 ;; esac
+		fi
+	done
+	if [ "$stage" != live ]; then
+		check_origin "$stage"
+		probe_snapshot "$stage"
+	fi
 }
 
 drop_count() {
@@ -154,6 +206,19 @@ ip -6 address show dev br-lan
 ip -6 address show dev bgr-wan
 wait_origin
 
+# Count arrival independently of the userspace listeners and reply path.
+ip netns exec bgr-origin nft -f - <<'NFT'
+table inet probe {
+	chain incoming {
+		type filter hook input priority -10; policy accept;
+		ip daddr 192.0.2.2 udp dport 18540 counter
+		ip6 daddr fd41:2::2 udp dport 18540 counter
+		ip daddr 192.0.2.2 tcp dport 18540 counter
+		ip6 daddr fd41:2::2 tcp dport 18540 counter
+	}
+}
+NFT
+probe_snapshot baseline
 origin_probes before
 dns6 before
 [ -s "$output/dns6-before.reply" ]
@@ -197,10 +262,8 @@ if ! wait "$restart_pid" || ! grep -Eq '^2[0-9][0-9]$' "$output/restart-guard-ht
 fi
 restart_pid=
 [ ! -s "$output/live-dns4.reply" ]
-for key in TCP4 TCP6 UDP4 UDP6; do
-	[ "$(cat "$output/restart-$key.rx")" = before ]
-	[ ! -s "$output/$key-live.echo" ]
-done
+check_origin live
+probe_snapshot live
 for dns in 0 1; do
 	before=$(drop_count "$output/live-before.nft" "$dns")
 	after=$(drop_count "$output/live-restart-guard.nft" "$dns")
@@ -211,6 +274,7 @@ for dns in 0 1; do
 done
 if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
 wait_origin
+origin_probes restored
 # Replay the actual installed rules outside all lifecycle deadlines.
 nft -f "$output/restart-guard.nft"
 if client_dns during-guard >"$output/dns-during-guard.txt" 2>&1; then
@@ -235,6 +299,8 @@ ip link set bgr-new up
 ip -6 address replace fd41:2::1/64 dev bgr-new nodad
 allow_fixture bgr-new
 blocked_origin
+probe_snapshot renamed
+nft list table inet fw4 >"$output/restart-fw4-renamed.nft"
 put_setting '{"coreRestartGuard":false}' >"$output/restart-guard-disabled.json"
 if nft list table inet boxctl_guard >/dev/null 2>&1; then exit 1; fi
 wait_origin
