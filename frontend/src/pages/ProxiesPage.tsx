@@ -8,6 +8,7 @@ import { ProvidersPanel } from '../components/ProvidersPanel'
 import { useCoreDashboard } from '../core-dashboard'
 import { useI18n } from '../i18n'
 import type { ProxyDelayResult, ProxyGroup, ProxyOption } from '../types'
+import { orderProxyGroups } from './proxy-order'
 import { proxyKey, testProxyBatch } from './proxy-latency'
 import '../styles/proxies.css'
 
@@ -31,7 +32,6 @@ const toneFor = (option: ProxyOption | undefined, delays: Record<string, number>
 }
 
 const groupTypeLabel = (type: string) => type.replaceAll('-', ' ').toLocaleUpperCase()
-const groupPriority = (group: ProxyGroup) => /url-?test/i.test(group.type) ? 0 : 1
 
 export function ProxiesPage() {
   const { capabilities } = useApp()
@@ -67,7 +67,8 @@ export function ProxiesPage() {
     if (!value) return false
     return searchPattern ? searchPattern.test(value) : value.toLocaleLowerCase().includes(needle)
   }
-  const groups = allGroups
+  const { ordered, paired } = useMemo(() => orderProxyGroups(allGroups), [allGroups])
+  const groups = ordered
     .filter((group) => {
       if (typeFilter !== 'all' && group.type !== typeFilter) return false
       if (!needle) return true
@@ -75,16 +76,13 @@ export function ProxiesPage() {
         || matchesSearch(group.selected)
         || (group.options ?? []).some((option) => matchesSearch(option.name))
     })
-    .sort((left, right) => groupPriority(left) - groupPriority(right))
 
   useEffect(() => {
-    if (expandedName === undefined) {
-      if (groups.length > 0) setExpandedName(groups[0]?.name ?? null)
-      return
-    }
-    if (expandedName !== null && !groups.some((group) => group.name === expandedName)) {
-      setExpandedName(groups[0]?.name ?? null)
-    }
+    const first = groups[0]
+    if (expandedName === undefined && !first) return
+    if (expandedName === null || groups.some(group => group.name === expandedName)) return
+    // Leave paired cards together on narrow screens until the user opens one.
+    setExpandedName(first && !paired.has(first) ? first.name : null)
   }, [expandedName, dashboard.dashboard, search, typeFilter])
 
   useEffect(() => {
